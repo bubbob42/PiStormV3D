@@ -1245,7 +1245,7 @@ void MGLWriteShotPPM(GLcontext context, char *filename)
 	else if (context->v3dScreen)
 	{
 		width = context->v3dScreen->Width;
-		height = context->v3dScreen->Height;
+		height = context->PanFlip ? context->PanHeight : context->v3dScreen->Height;
 		rport = mgl_FrontRastPort(context, &frontrp);
 	}
 	else
@@ -1302,8 +1302,12 @@ void MGLWriteShotPPM(GLcontext context, char *filename)
 
 	for (i=0; i<height; i++)
 	{
+		/* The panning flip: the half with the newest picture (MGL_PAN_READ_HALF) */
+		UWORD sy = (UWORD)(i + ((context->PanFlip && !context->v3dBitMap && MGL_PAN_READ_HALF(context))
+		                        ? context->PanHeight : 0));
+
 		(void)ReadPixelArray(pixelline, 0, 0, width, rport,
-			0, (UWORD)i, width, 1, RECTFMT_RGB);
+			0, sy, width, 1, RECTFMT_RGB);
 		bytes = fwrite(pixelline, width*3, 1, f);
 	}
 
@@ -1871,6 +1875,13 @@ void MGLMainLoop(GLcontext context)
 					int bl = (int)window->BorderLeft;
 					int bt = (int)window->BorderTop;
 					int ch = (int)window->Height - bt - (int)window->BorderBottom;
+
+					/* The panning flip's backdrop window is the whole
+					 * double-height screen, and Intuition, which knows nothing
+					 * of the pan, reports the pointer within the top half it
+					 * believes on display: the flip is by one half's height. */
+					if (context->PanFlip && !context->v3dWindow && context->v3dScreen)
+						ch = context->PanHeight;
 
 					context->MouseHandler((GLint)((int)MouseX - bl),
 					                      (GLint)((ch - 1) - ((int)MouseY - bt)),

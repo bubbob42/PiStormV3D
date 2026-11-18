@@ -946,6 +946,7 @@ static void vid_CloseDisplay(GLcontext context, GLboolean keep_backend)
 	if (context->v3dWindow) CloseWindow(context->v3dWindow);
 
 	if (context->v3dScreen) CloseScreen(context->v3dScreen);
+	context->PanFlip = GL_FALSE;   /* no screen to pan any more (vid_OpenDisplay decides it again) */
 	context->v3dWindow = NULL;
 	context->v3dScreen = NULL;
 
@@ -1037,6 +1038,23 @@ static GLboolean vid_OpenDisplay(GLcontext context, int w, int h, GLboolean keep
 
 	D(("vid_OpenDisplay: found ModeID 0x%08lx\n", (ULONG)modeID));
 
+	/* THE PANNING FLIP, opt-in for now (ENV MGLPanFlip=1): a program that
+	 * asks for two or more buffers gets them as the two halves of one screen
+	 * when the card cannot flip in sync (mglv3d_CardHasVBlankIrq). */
+	context->PanFlip = GL_FALSE;
+	if (g_req.numberOfBuffers >= 2 && !mglv3d_CardHasVBlankIrq())
+	{
+		char flag[4];
+
+		/* ENV:MGLPanFlip (global variables only), exactly "1" */
+		if (GetVar((STRPTR)"MGLPanFlip", (STRPTR)flag, sizeof(flag), GVF_GLOBAL_ONLY) == 1
+		    && flag[0] == '1')
+			context->PanFlip = GL_TRUE;
+	}
+	context->PanHeight = h;
+	context->PanHidden = 0;
+	context->PanFrameDrawn = GL_FALSE;
+
 	/*
 	 * SA_Depth never comes from the caller-supplied g_req.pixelDepth -- that
 	 * is just whatever the last mglChoosePixelDepth() call happened to
@@ -1076,15 +1094,26 @@ static GLboolean vid_OpenDisplay(GLcontext context, int w, int h, GLboolean keep
 
 		for (i = 0; i < ntries; i++)
 		{
+			/* The panning flip's screen is twice as tall, shown through a
+			 * display clip of the mode's own size (Doom64/GLTron/Zod present
+			 * this way on the PiStorm by themselves). */
+			struct Rectangle dclip;
+
 			errorCode = 0;
+			dclip.MinX = 0;
+			dclip.MinY = 0;
+			dclip.MaxX = (WORD)(w - 1);
+			dclip.MaxY = (WORD)(h - 1);
 			context->v3dScreen = OpenScreenTags(NULL,
 				SA_Depth,      tries[i],
 				SA_DisplayID,  modeID,
 				SA_Width,      (ULONG)w,
-				SA_Height,     (ULONG)h,
+				SA_Height,     (ULONG)(context->PanFlip ? 2 * h : h),
 				SA_ErrorCode,  (ULONG)&errorCode,
 				SA_ShowTitle,  FALSE,
 				SA_Draggable,  FALSE,
+				context->PanFlip ? SA_DClip : TAG_IGNORE, (ULONG)&dclip,
+				context->PanFlip ? SA_AutoScroll : TAG_IGNORE, FALSE,
 				TAG_DONE);
 
 			if (context->v3dScreen)
@@ -1098,6 +1127,15 @@ static GLboolean vid_OpenDisplay(GLcontext context, int w, int h, GLboolean keep
 			D(("vid_OpenDisplay: OpenScreenTags SA_Depth=%ld FAILED, modeID=%08lx errorCode=%ld\n",
 			   (LONG)tries[i], (ULONG)modeID, (LONG)errorCode));
 
+			/* A double-height screen the mode or the card's memory cannot
+			 * give: the flip is opt-in, so open the plain screen instead
+			 * (single buffering, as without the variable). */
+			if (context->PanFlip && errorCode != OSERR_TOODEEP)
+			{
+				context->PanFlip = GL_FALSE;
+				i--;
+				continue;
+			}
 			if (errorCode != OSERR_TOODEEP)
 				break;
 		}
@@ -1105,6 +1143,7 @@ static GLboolean vid_OpenDisplay(GLcontext context, int w, int h, GLboolean keep
 
 	if (!context->v3dScreen)
 	{
+		context->PanFlip = GL_FALSE;   /* no screen to pan (a failed double-height try at the other depth left it set) */
 		E(("vid_OpenDisplay: OpenScreenTags FAILED, modeID=%08lx errorCode=%ld -- returning GL_FALSE\n", (ULONG)modeID, (LONG)errorCode));
 		D(("vid_OpenDisplay: OpenScreenTags failed, modeID=%08lx errorCode=%ld\n", (ULONG)modeID, (LONG)errorCode));
 		return GL_FALSE;
@@ -1315,6 +1354,22 @@ static GLboolean vid_OpenDisplay(GLcontext context, int w, int h, GLboolean keep
 			goto Duh;
 		}
 		UnLockBitMap(probe);
+
+		/* The panning flip: the top half is on display, the first frame goes
+		 * into the bottom one. Both start black (the screen's memory is not
+		 * guaranteed clear). */
+		if (context->PanFlip)
+		{
+			struct RastPort clr;
+
+			InitRastPort(&clr);
+			clr.BitMap = context->v3dScreen->RastPort.BitMap;
+			FillPixelArray(&clr, 0, 0, (UWORD)w, (UWORD)(2 * h), 0x00000000);
+			context->PanBase   = context->vmembase;
+			context->PanHidden = 1;
+			context->vmembase  = context->PanBase + (ULONG)h * context->bprow;
+			D(("vid_OpenDisplay: panning flip, %ldx%ld screen\n", (LONG)w, (LONG)(2 * h)));
+		}
 
 		/* Both buffers' pairs, so the flip needs no lock of its own. */
 		if (context->NumBuffers >= 2)
@@ -2407,6 +2462,10 @@ static GLboolean mgl_AcquireRenderLock(struct MGLSubmitter *s)
 		return GL_FALSE;
 	}
 
+	/* The panning flip renders into a half: the lock names the screen's top. */
+	if (context->PanFlip)
+		base += (ULONG)context->PanHidden * (ULONG)context->PanHeight * bprow;
+
 	if (base != s->wantVmembase || bprow != s->wantBprow)
 	{
 		/* The render CL already holds the old pair. Keep the new one for the
@@ -2416,6 +2475,8 @@ static GLboolean mgl_AcquireRenderLock(struct MGLSubmitter *s)
 		   (ULONG)s->wantVmembase, (ULONG)s->wantBprow, base, bprow));
 		context->vmembase = base;
 		context->bprow    = bprow;
+		if (context->PanFlip)
+			context->PanBase = base - (ULONG)context->PanHidden * (ULONG)context->PanHeight * bprow;
 		if (context->NumBuffers >= 2)
 		{
 			/* s->bm is Buffers[BufNr]'s bitmap, so this is that entry. */
@@ -3299,6 +3360,17 @@ static v3d_wait_result gl_FramePresent(GLcontext context)
 				loadBase   = context->BufVmembase[src];
 				loadStride = context->BufBprow[src];
 			}
+			else if (context->PanFlip && !context->v3dBitMap)
+			{
+				/* The panning flip: a frame's first pass continues the latest
+				 * frame, the half on display (the hidden one holds the frame
+				 * before last); once this frame has written the hidden half --
+				 * an earlier pass stored into it, or the CPU drew into it
+				 * through mglLockBack -- a later pass continues from there,
+				 * or that drawing is lost under it. */
+				loadBase = context->PanBase
+				         + (ULONG)MGL_PAN_READ_HALF(context) * (ULONG)context->PanHeight * context->bprow;
+			}
 
 			LoadTileBufferGeneral(backend, v3d_RENDER_TARGET_0, V3D_MEMORY_FORMAT_RASTER, FALSE,
 			                       V3D_DECIMATE_MODE_SAMPLE_0, MGLV3D_TGT_FORMAT(context),
@@ -3728,6 +3800,8 @@ static v3d_wait_result gl_FramePresent(GLcontext context)
 	 * should read it back instead of clearing/loading the real screen. */
 	if (backend->doing_intermediate_pass)
 		backend->has_scratch_color = TRUE;
+	else if (context->PanFlip && !context->v3dBitMap)
+		context->PanFrameDrawn = GL_TRUE;   /* stored into the hidden half: the swap shows it */
 
 	backend->build_slot = 1 - backend->build_slot;
 	{ extern v3d_u32 g_v3d_cl_generation; g_v3d_cl_generation++; }
@@ -4419,10 +4493,28 @@ GLboolean MGLLockBack(GLcontext context, MGLLockInfo *info)
 		return GL_FALSE;
 	}
 
+	/* The panning flip draws into a half: the lock names the screen's top.
+	 * The hidden half holds the frame before last, so a frame that has not
+	 * written it yet gets the frame last shown copied in first: the CPU draws
+	 * onto the newest picture, as with one buffer, and a frame that does not
+	 * clear continues it (else the two halves would go their own ways). */
+	if (context->PanFlip && !context->v3dBitMap)
+	{
+		ULONG half = (ULONG)context->PanHeight * context->bprow;
+
+		context->PanBase   = context->vmembase;
+		context->vmembase += (ULONG)context->PanHidden * half;
+		if (!context->PanFrameDrawn)
+			CopyMemQuick((APTR)(context->PanBase + (ULONG)(!context->PanHidden) * half),
+			             (APTR)context->vmembase, half);
+	}
+
 	/* No hardware lock primitive exists -- see this file's header comment.
 	 * Set only on the success path: a refused lock must not leave the context
 	 * marked as locked. */
 	context->v3dLocked = GL_TRUE;
+	if (context->PanFlip && !context->v3dBitMap)
+		context->PanFrameDrawn = GL_TRUE;   /* the next swap shows it */
 
 	if (info)
 	{
@@ -4573,6 +4665,8 @@ GLboolean MGLReadbackBegin(GLcontext context, UBYTE **base, ULONG *stride, APTR 
 
 	*base = (UBYTE *)addr;
 	*stride = bprow;
+	if (context->PanFlip && !context->v3dBitMap)
+		*base += (ULONG)MGL_PAN_READ_HALF(context) * (ULONG)context->PanHeight * bprow;   /* the newest picture */
 	return GL_TRUE;
 }
 
@@ -4640,6 +4734,35 @@ void MGLSwitchDisplay(GLcontext context)
 	wr = gl_FramePresent(context);
 	if (wr != v3d_wait_result_success)
 		D(("MGLSwitchDisplay: frame present failed, result=%ld\n", (LONG)wr));
+
+	if (!context->v3dBitMap && context->PanFlip)
+	{
+		/* THE PANNING FLIP: wait for this frame's render (in the hidden half),
+		 * pan the display onto it -- ScrollVPort waits for the blank -- and
+		 * draw the next frame into the half that just left the display. */
+		struct ViewPort *vp = &context->v3dScreen->ViewPort;
+		GLboolean submitted = context->PanFrameDrawn;
+
+		/* Only after a real frame: gl_FramePresent also returns success when
+		 * nothing was drawn since the last swap (or the frame was dropped),
+		 * and panning then would show the frame from two swaps back. Not the
+		 * render still pending: a readback or mglLockBack collected it
+		 * before this swap, and the frame is in the hidden half all the
+		 * same. PanFrameDrawn says so -- a pass stored into that half, or
+		 * the program drew into it on the CPU (MGLLockBack). With several
+		 * programs this runs inside the shell's lock, so the blank wait
+		 * paces the other programs' calls too, as ChangeScreenBuffer does. */
+		MGLFlushPendingRender(context);
+		if (!submitted)
+			return;
+		context->PanFrameDrawn = GL_FALSE;
+		vp->RasInfo->RyOffset = (WORD)(context->PanHidden ? context->PanHeight : 0);
+		ScrollVPort(vp);
+		context->PanHidden = !context->PanHidden;
+		context->vmembase  = context->PanBase
+		                   + (ULONG)context->PanHidden * (ULONG)context->PanHeight * context->bprow;
+		return;
+	}
 
 	if (!context->v3dBitMap)
 	{

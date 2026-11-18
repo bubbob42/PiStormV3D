@@ -85,7 +85,8 @@ void GLViewport(GLcontext context, GLint x, GLint y, GLsizei w, GLsizei h)
 			clipflags |= MGL_CLIP_BOTTOM;
 
 		if((y+h) < (GLint)(context->DrawFBO ? context->DrawHeight :
-		                   context->v3dScreen ? context->v3dScreen->Height : context->backend.height))
+		                   context->v3dScreen ? (context->PanFlip ? context->PanHeight : context->v3dScreen->Height)
+		                                      : context->backend.height))
 			clipflags |= MGL_CLIP_TOP;
 
 		context->ClipFlags = clipflags;
@@ -110,8 +111,11 @@ void GLViewport(GLcontext context, GLint x, GLint y, GLsizei w, GLsizei h)
 	}
 	else if (context->v3dScreen)
 	{
-		/* Fullscreen path (vid_OpenDisplay) -- no window, no borders. */
-		context->ay = (float)context->v3dScreen->Height - (float)y - (float)h*0.5f;
+		/* Fullscreen path (vid_OpenDisplay) -- no window, no borders. The
+		 * panning flip's screen is twice the display's height; a frame is
+		 * one half of it (PanHeight). */
+		context->ay = (float)(context->PanFlip ? context->PanHeight : context->v3dScreen->Height)
+		              - (float)y - (float)h*0.5f;
 	}
 	else
 	{

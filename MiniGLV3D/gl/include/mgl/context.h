@@ -1245,7 +1245,30 @@ struct GLcontext_t
 	GLboolean               Target565;
 	GLboolean               Target565Swap;
 
+	/*
+	 * PANNING FLIP (fullscreen, opt-in: ENV MGLPanFlip=1, two or more buffers
+	 * asked, no VideoCore.card with a blank interrupt). The screen is twice
+	 * the display's height; frames render into the half not on display
+	 * (vmembase = PanBase + PanHidden * h * bprow) and MGLSwitchDisplay pans
+	 * the display onto the finished half (RyOffset + ScrollVPort, which waits
+	 * for the blank): double buffered and in sync without the card's flip.
+	 */
+	GLboolean               PanFlip;
+	int                     PanHidden;     /* the half rendered into: 0 top, 1 bottom */
+	GLboolean               PanFrameDrawn; /* this frame wrote the hidden half (MGL_PAN_READ_HALF) */
+	ULONG                   PanBase;       /* the screen bitmap's base, as last locked */
+	int                     PanHeight;     /* rows of one half (the display's height) */
+
 };
+
+/*
+ * The panning flip's half that holds the newest picture, for a reader (the
+ * colour load of a frame that does not clear, the readback, mglWriteShotPPM):
+ * the hidden half once this frame has written it -- a pass stored into it, or
+ * the CPU drew into it through mglLockBack (PanFrameDrawn) -- and the half on
+ * display, the frame last shown, before that. 0 top, 1 bottom.
+ */
+#define     MGL_PAN_READ_HALF(c) ((c)->PanFrameDrawn ? (c)->PanHidden : !(c)->PanHidden)
 
 #define     CurrentT  (&(context->Texture[context->TextureNr]))
 #define     SwitchT   context->TextureNr = !(context->TextureNr)

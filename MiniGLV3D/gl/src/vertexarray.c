@@ -98,7 +98,7 @@ extern int g_mglv3d_vb_normals;
 #define DRAW_GATHERED(call) \
 	do { g_mglv3d_vb_gather = (context->ArrayPointer.vertexsize < 4) ? 1 : 2; \
 	     g_mglv3d_vb_normals = ((context->ClientState & GLCS_NORMAL) && context->NormalArrayPointer != NULL); \
-	     call; g_mglv3d_vb_gather = 0; g_mglv3d_vb_normals = 0; } while (0)
+	     MGL_CPULIT_DRAW(context, call); g_mglv3d_vb_gather = 0; g_mglv3d_vb_normals = 0; } while (0)
 
 extern unsigned long g_mglv3d_lock_epoch;   /* vertexelements.c */
 

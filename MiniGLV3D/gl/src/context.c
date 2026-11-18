@@ -5652,6 +5652,11 @@ void MGLDeleteContext(GLcontext context)
 
 	if (context->VertexBuffer) free(context->VertexBuffer);
 
+	/* light.c: the CPU-lit draws' saved colours. */
+	if (context->CpuLitSave) free(context->CpuLitSave);
+	context->CpuLitSave = NULL;
+	context->CpuLitCap  = 0;
+
 	{
 		extern void d_FreeSeq(void);
 		extern void d_FreeWire(void);

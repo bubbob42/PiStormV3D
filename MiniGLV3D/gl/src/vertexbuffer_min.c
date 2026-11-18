@@ -289,7 +289,7 @@ void GLEnd(GLcontext context)
 
 	if (context->CurrentDraw)
 	{
-		context->CurrentDraw(context);
+		MGL_CPULIT_DRAW(context, context->CurrentDraw(context));
 	}
 	else
 	{

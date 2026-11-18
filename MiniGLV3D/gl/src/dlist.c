@@ -703,7 +703,7 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
     else if (b->draw != NULL)
     {
         context->CurrentDraw = b->draw;
-        b->draw(context);
+        MGL_CPULIT_DRAW(context, b->draw(context));
     }
     else
     {

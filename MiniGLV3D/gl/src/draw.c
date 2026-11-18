@@ -5535,6 +5535,19 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
  * (gl_EmitPrimitiveV3DExOne renders the others unlit, so two passes would
  * draw the same picture twice). The same texture tests as the emitter's
  * bound_tex/bound_tex2. Clip space is tested by the caller. */
+/* Both texture units on with a texture (light.c: such a draw keeps the shader
+ * rather than the CPU lighting). */
+int d_DrawIsMultitex(GLcontext context)
+{
+	V3DTexture *t0, *t1;
+
+	t0 = (context->Texture2D_State[0] == GL_TRUE)
+	     ? context->textureObjects[context->CurrentBinding] : NULL;
+	t1 = (context->Texture2D_State[1] == GL_TRUE)
+	     ? context->textureObjects[context->VirtualBinding] : NULL;
+	return (t0 != NULL && t0->width != 0 && t1 != NULL && t1->width != 0) ? 1 : 0;
+}
+
 static GLboolean d_DrawIsLit(GLcontext context)
 {
 	V3DTexture *t0, *t1;
@@ -5559,6 +5572,73 @@ static void gl_EmitPrimitiveV3DEx(GLcontext context, int* indices, int count, UB
 	GLboolean cull_on, cm_on;
 	GLenum    cull_face;
 	int       cm_mask, pass;
+
+	/* A two-sided draw lit on the CPU (light.c, light_CpuBegin): lighting is
+	 * off for it and the vertex colours are the front ones; the back ones wait
+	 * in CpuLitBack. The same two culled passes as below, in the same order
+	 * (back faces first under blending), the back one with the back colours
+	 * swapped in. */
+	if (context->CpuLitBack && !use_clip_space
+	    && (primType == V3D_PRIM_TRIANGLES || primType == V3D_PRIM_TRIANGLEFAN
+	        || primType == V3D_PRIM_TRIANGLESTRIP))
+	{
+		MGLColor *bk = context->CpuLitBack;
+		int       nv = context->CpuLitN;
+		int       i, lo = 0, hi = nv - 1;
+
+		/* Only the vertices this call uses (quads come here once per 1024
+		 * indices: swapping the whole block each time was quadratic). */
+		if (indices != NULL && count > 0)
+		{
+			lo = hi = indices[0];
+			for (i = 1; i < count; i++)
+			{
+				if (indices[i] < lo) lo = indices[i];
+				if (indices[i] > hi) hi = indices[i];
+			}
+			if (lo < 0) lo = 0;
+			if (hi > nv - 1) hi = nv - 1;
+		}
+
+		cull_on   = context->CullFace_State;
+		cull_face = context->CurrentCullFace;
+		if (cull_on && cull_face == GL_FRONT_AND_BACK)
+			return;
+		for (pass = 0; pass < 2; pass++)
+		{
+			GLboolean back = context->Blend_State ? (pass == 0) : (pass == 1);
+
+			if (!back && (!cull_on || cull_face == GL_BACK))
+			{
+				context->CullFace_State  = GL_TRUE;
+				context->CurrentCullFace = GL_BACK;
+				gl_EmitPrimitiveV3DExOne(context, indices, count, primType, use_clip_space, chunk_size, ix);
+			}
+			if (back && (!cull_on || cull_face == GL_FRONT))
+			{
+				MGLColor t;
+
+				context->CullFace_State  = GL_TRUE;
+				context->CurrentCullFace = GL_FRONT;
+				for (i = lo; i <= hi; i++)
+				{
+					t = context->VertexBuffer[i].color;
+					context->VertexBuffer[i].color = bk[i];
+					bk[i] = t;
+				}
+				gl_EmitPrimitiveV3DExOne(context, indices, count, primType, use_clip_space, chunk_size, ix);
+				for (i = lo; i <= hi; i++)
+				{
+					t = context->VertexBuffer[i].color;
+					context->VertexBuffer[i].color = bk[i];
+					bk[i] = t;
+				}
+			}
+		}
+		context->CullFace_State  = cull_on;
+		context->CurrentCullFace = cull_face;
+		return;
+	}
 
 	if (!(context->LightModelTwoSide && !use_clip_space
 	      && (primType == V3D_PRIM_TRIANGLES || primType == V3D_PRIM_TRIANGLEFAN

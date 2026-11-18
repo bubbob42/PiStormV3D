@@ -1259,7 +1259,36 @@ struct GLcontext_t
 	ULONG                   PanBase;       /* the screen bitmap's base, as last locked */
 	int                     PanHeight;     /* rows of one half (the display's height) */
 
+	/*
+	 * Lighting the shader cannot do, done on the CPU (light.c, light_CpuBegin):
+	 * several lights, attenuation, spot lights, unnormalised normals. For the
+	 * one draw inside the bracket the vertex colours hold the lit colours,
+	 * Lighting_State is off and the shade model smooth; CpuLitSave keeps the
+	 * vertices' own colours (and, two-sided, the back colours after them) and
+	 * is grow-only, freed with the context. CpuLitBack points at the back
+	 * colours while a two-sided draw is inside the bracket, else NULL.
+	 */
+	MGLColor               *CpuLitSave;
+	int                     CpuLitCap;     /* colours CpuLitSave holds */
+	int                     CpuLitN;       /* vertices lit by this bracket */
+	MGLColor               *CpuLitBack;
+	GLenum                  CpuLitShade;   /* ShadeModel to restore */
+
 };
+
+/*
+ * light.c: lighting the lit shaders cannot do (several lights, attenuation,
+ * spot, unnormalised normals) is done on the CPU around ONE draw call, which
+ * then sees lit vertex colours, GL_LIGHTING off and GL_SMOOTH. Every draw call
+ * of a vertex-buffer draw goes through this: GLEnd, the gathered array draws,
+ * the list replay. One test when lighting is off.
+ */
+int  light_CpuBegin(GLcontext context);
+void light_CpuEnd(GLcontext context);
+#define MGL_CPULIT_DRAW(context, call) \
+	do { int cpulit_ = (context)->Lighting_State && light_CpuBegin(context); \
+	     call; \
+	     if (cpulit_) light_CpuEnd(context); } while (0)
 
 /*
  * The panning flip's half that holds the newest picture, for a reader (the

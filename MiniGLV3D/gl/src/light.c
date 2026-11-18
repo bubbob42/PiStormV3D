@@ -47,6 +47,8 @@
  */
 
 #include "sysinc.h"
+#include <math.h>
+#include <stdlib.h>
 
 /*
  * GL's real values for the face tokens. GL_FRONT, GL_BACK and GL_FRONT_AND_BACK
@@ -384,20 +386,36 @@ void GLLightf(GLcontext context, GLenum light, GLenum pname, GLfloat param)
 		/* Stored, never read -- no spot or attenuation term exists in the lit
 		 * shader yet. Stored anyway so glGetLightfv answers truthfully; see
 		 * this file's header comment. */
+		/* GL 1.1 2.13.2: out of range is GL_INVALID_VALUE, nothing stored
+		 * (the CPU lighting uses these values; a negative exponent made its
+		 * power infinite and the colour NaN). */
 		case GL_SPOT_EXPONENT:
+			if (!(param >= 0.0f && param <= 128.0f))
+			{
+				GLFlagError(context, 1, GL_INVALID_VALUE);
+				return;
+			}
 			L->SpotExponent = param;
 			break;
 		case GL_SPOT_CUTOFF:
+			if (!((param >= 0.0f && param <= 90.0f) || param == 180.0f))
+			{
+				GLFlagError(context, 1, GL_INVALID_VALUE);
+				return;
+			}
 			L->SpotCutoff = param;
 			break;
 		case GL_CONSTANT_ATTENUATION:
-			L->ConstantAttenuation = param;
-			break;
 		case GL_LINEAR_ATTENUATION:
-			L->LinearAttenuation = param;
-			break;
 		case GL_QUADRATIC_ATTENUATION:
-			L->QuadraticAttenuation = param;
+			if (!(param >= 0.0f))
+			{
+				GLFlagError(context, 1, GL_INVALID_VALUE);
+				return;
+			}
+			if (pname == GL_CONSTANT_ATTENUATION)     L->ConstantAttenuation  = param;
+			else if (pname == GL_LINEAR_ATTENUATION)  L->LinearAttenuation    = param;
+			else                                      L->QuadraticAttenuation = param;
 			break;
 
 		default:
@@ -649,4 +667,640 @@ void GLGetMaterialfv(GLcontext context, GLenum face, GLenum pname, GLfloat *para
 			break;
 	}
 	}
+}
+
+/*
+ * LIGHTING ON THE CPU, for the draws the lit shaders cannot express.
+ *
+ * The lit vertex shaders are full (170 and 175 of 256 instructions) and model
+ * one light: the first enabled one, directional or point, without attenuation
+ * or spot, with the eye normal always normalised. A draw needing more is lit
+ * here instead, per vertex, by GL 1.1 section 2.13.1, and drawn by the unlit
+ * smooth path with the result as its vertex colours:
+ *
+ *   c = e + a_cs * a_cm
+ *     + sum over the enabled lights of att * spot *
+ *       (a_cl * a_cm + (n . VP) d_cl * d_cm + f (n . h)^s s_cl * s_cm)
+ *
+ * clamped to [0,1], alpha the material's diffuse alpha. light_CpuBegin and
+ * light_CpuEnd bracket ONE draw call (GLEnd, the array draws, a list replay):
+ * Begin saves the vertex colours, writes the lit ones, turns GL_LIGHTING off
+ * and the shade model smooth for that draw; End puts all three back. The
+ * vertex buffer can be a display list's own vertices, which is why the colours
+ * are restored rather than left lit.
+ *
+ * Two-sided: the back colours (back material, normal negated) are computed as
+ * well and parked after the saved ones; draw.c's two-sided wrapper swaps them
+ * in for its back-face pass.
+ *
+ * GL_FLAT is drawn smooth, as the shader-lit path already draws it. A faceted
+ * model carries a normal per face, so its three vertices light alike anyway.
+ */
+extern int g_mglv3d_vb_gather;
+/* draw.c (31.0): set while an array draw's gather gave every vertex its own
+ * normal; immediate mode counts NormalBufferPointer instead. */
+extern int g_mglv3d_vb_normals;
+extern GLboolean m_Invert4(const GLfloat *m, GLfloat *out);
+
+/* One enabled light, prepared once per draw. */
+typedef struct
+{
+	GLfloat pos[3];       /* eye space: a direction (unit) or a point */
+	GLboolean point;
+	GLboolean hconst;     /* directional, viewer at infinity: h is constant */
+	GLfloat h[3];         /* then the unit half vector */
+	GLfloat sdir[3];      /* unit spot direction, eye space */
+	GLfloat spotcos;      /* cos(cutoff); -2 = no spot */
+	GLfloat spotexp;
+	GLfloat k0, k1, k2;
+	const MGLLight *L;
+} light_Prep;
+
+/* GL's initial current normal (0,0,1), for a slot-0 normal never set */
+static const MGLNormal s_light_defnormal = { 0.0f, 0.0f, 1.0f, 0.0f };
+
+extern int d_DrawIsMultitex(GLcontext context);   /* draw.c */
+
+/* Any specular term at all: an enabled light with a specular colour, and a
+ * material (or GL_COLOR_MATERIAL tracking GL_SPECULAR) that has one. */
+static int light_HasSpecular(GLcontext context)
+{
+	const MGLMaterial *f = &context->Material, *b = &context->BackMaterial;
+	int i, mat;
+
+	mat = (f->Specular[0] != 0.0f || f->Specular[1] != 0.0f || f->Specular[2] != 0.0f)
+	   || (context->LightModelTwoSide
+	       && (b->Specular[0] != 0.0f || b->Specular[1] != 0.0f || b->Specular[2] != 0.0f))
+	   || (context->ColorMaterial_State && context->ColorMaterialMode == GL_SPECULAR);
+	if (!mat)
+		return 0;
+	for (i = 0; i < MGL_MAX_LIGHTS; i++)
+		if ((context->LightMask & (1U << i))
+		    && (context->Light[i].Specular[0] != 0.0f || context->Light[i].Specular[1] != 0.0f
+		        || context->Light[i].Specular[2] != 0.0f))
+			return 1;
+	return 0;
+}
+
+/* Does this draw need lighting the shader does not do? GL_LIGHTING is on. */
+int light_NeedsCpu(GLcontext context)
+{
+	GLuint m = context->LightMask & 0xFF;
+	const MGLLight *L;
+	int i;
+
+	if (m == 0)
+		return 0;               /* LitBase alone: the shader's answer is exact */
+	if (m & (m - 1))
+		return 1;               /* two lights or more */
+	if (context->LightModelLocalViewer && light_HasSpecular(context))
+		return 1;               /* the shader's viewer is at infinity (it only moves specular) */
+
+	for (i = 0; !(m & (1U << i)); i++)
+		;
+	L = &context->Light[i];
+	if (L->SpotCutoff != 180.0f)
+		return 1;
+	if (L->Position[3] != 0.0f
+	    && (L->ConstantAttenuation != 1.0f || L->LinearAttenuation != 0.0f
+	        || L->QuadraticAttenuation != 0.0f))
+		return 1;
+
+	/* Without GL_NORMALIZE GL leaves the eye normal as long as the modelview
+	 * makes it, and the shader normalises it. The same answer only while the
+	 * modelview's 3x3 keeps lengths: an orthogonal 3x3, rows of unit length
+	 * AND at right angles (unit rows alone let a shear through: rows (1,0,0),
+	 * (0.6,0.8,0), (0,0,1) make unit normals 0.79 to 1.58 long). */
+	if (!context->Normalize_State)
+	{
+		#define a(x) (CurrentMV->v[OF_##x])
+		GLfloat r1 = a(11)*a(11) + a(12)*a(12) + a(13)*a(13);
+		GLfloat r2 = a(21)*a(21) + a(22)*a(22) + a(23)*a(23);
+		GLfloat r3 = a(31)*a(31) + a(32)*a(32) + a(33)*a(33);
+		GLfloat d12 = a(11)*a(21) + a(12)*a(22) + a(13)*a(23);
+		GLfloat d13 = a(11)*a(31) + a(12)*a(32) + a(13)*a(33);
+		GLfloat d23 = a(21)*a(31) + a(22)*a(32) + a(23)*a(33);
+		#undef a
+		if (fabs(r1 - 1.0f) > 1e-3f || fabs(r2 - 1.0f) > 1e-3f || fabs(r3 - 1.0f) > 1e-3f
+		    || fabs(d12) > 1e-3f || fabs(d13) > 1e-3f || fabs(d23) > 1e-3f)
+			return 1;
+	}
+	return 0;
+}
+
+static GLfloat light_Pow(GLfloat x, GLfloat e)
+{
+	if (e == 0.0f)
+		return 1.0f;
+	if (x <= 0.0f)
+		return 0.0f;
+	return (GLfloat)exp((double)e * log((double)x));
+}
+
+/*
+ * (n . h)^shininess by table: exp and log per vertex and light are what the
+ * CPU path would otherwise spend its time on (the 68881's transcendentals are
+ * emulated on a PiStorm). 1024 steps with linear interpolation are within
+ * 0.002 of the power even at shininess 128, where the curve is steepest --
+ * under half of the 1/255 a colour channel keeps. A few tables are kept, keyed
+ * by the exponent, as a scene alternates materials. A hit on the slot due to
+ * be replaced next moves that slot on, so the front and the back table of one
+ * draw never evict each other. Library-global: the shell runs one context's
+ * calls at a time while several live.
+ */
+#define LT_POW_N    1024
+#define LT_POW_SETS 8           /* least recently used replaced */
+static GLfloat s_powtab[LT_POW_SETS][LT_POW_N + 3];   /* [N + 2]: the exponent */
+static GLfloat s_powkey[LT_POW_SETS] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+static ULONG   s_powused[LT_POW_SETS];
+static ULONG   s_powclock = 0;
+
+static const GLfloat *light_PowTable(GLfloat e)
+{
+	GLfloat *t;
+	int i, k, old = 0;
+
+	s_powclock++;
+	for (i = 0; i < LT_POW_SETS; i++)
+	{
+		if (s_powkey[i] == e)
+		{
+			s_powused[i] = s_powclock;
+			return s_powtab[i];
+		}
+		if (s_powused[i] < s_powused[old])
+			old = i;
+	}
+	t = s_powtab[old];
+	for (k = 0; k <= LT_POW_N; k++)
+		t[k] = light_Pow((GLfloat)k / (GLfloat)LT_POW_N, e);
+	t[LT_POW_N + 1] = t[LT_POW_N];
+	t[LT_POW_N + 2] = e;
+	s_powkey[old]  = e;
+	s_powused[old] = s_powclock;
+	return t;
+}
+
+static GLfloat light_PowLookup(const GLfloat *t, GLfloat x)
+{
+	GLfloat f;
+	int i;
+
+	if (!(x > 0.0f))
+		return t[0];            /* NaN too */
+	if (x > 1.0f)
+	{
+		/* An unnormalised normal: GL's (n.h)^s exceeds 1. Kept finite: at a
+		 * high shininess it overflows, and an infinite power times a zero
+		 * specular colour is NaN, which the channel's clamp made black. Any
+		 * specular past 1 clamps the same, capped or not. */
+		f = light_Pow(x, t[LT_POW_N + 2]);
+		return (f < 1e18f) ? f : 1e18f;
+	}
+	if (x == 1.0f)
+		return t[LT_POW_N];
+	f = x * (GLfloat)LT_POW_N;
+	i = (int)f;
+	return t[i] + (t[i + 1] - t[i]) * (f - (GLfloat)i);
+}
+
+static GLfloat light_Clamp(GLfloat x)
+{
+	return (x > 0.0f) ? ((x < 1.0f) ? x : 1.0f) : 0.0f;   /* NaN to 0 */
+}
+
+/* One vertex, one face. P is the eye position (read only when a light or the
+ * viewer needs it), N the eye normal (already negated for a back face), mat
+ * the face's material, pt its specular power table, vc the vertex colour and
+ * cm whether GL_COLOR_MATERIAL tracks into this face. */
+static void light_Shade(GLcontext context, const light_Prep *lp, int nl,
+                        const GLfloat *P, const GLfloat *N,
+                        const MGLMaterial *mat, const GLfloat *pt,
+                        const MGLColor *vc, GLboolean cm, MGLColor *out)
+{
+	GLenum md = context->ColorMaterialMode;
+	GLfloat ma[3], mdf[4], ms[3], me[3];
+	GLfloat c[3];
+	GLfloat ve[3];
+	GLboolean spec;
+	int i, k;
+
+	for (k = 0; k < 3; k++)
+	{
+		ma[k]  = mat->Ambient[k];
+		mdf[k] = mat->Diffuse[k];
+		ms[k]  = mat->Specular[k];
+		me[k]  = mat->Emission[k];
+	}
+	mdf[3] = mat->Diffuse[3];
+	if (cm)
+	{
+		GLfloat v4[4];
+		v4[0] = vc->r; v4[1] = vc->g; v4[2] = vc->b; v4[3] = vc->a;
+		for (k = 0; k < 3; k++)
+		{
+			if (md == GL_AMBIENT || md == GL_AMBIENT_AND_DIFFUSE) ma[k]  = v4[k];
+			if (md == GL_DIFFUSE || md == GL_AMBIENT_AND_DIFFUSE) mdf[k] = v4[k];
+			if (md == GL_SPECULAR)                                ms[k]  = v4[k];
+			if (md == GL_EMISSION)                                me[k]  = v4[k];
+		}
+		if (md == GL_DIFFUSE || md == GL_AMBIENT_AND_DIFFUSE)
+			mdf[3] = v4[3];
+	}
+	spec = (ms[0] != 0.0f || ms[1] != 0.0f || ms[2] != 0.0f) ? GL_TRUE : GL_FALSE;
+
+	for (k = 0; k < 3; k++)
+		c[k] = me[k] + context->LightModelAmbient[k] * ma[k];
+
+	/* The viewer: at infinity along +z, or (local viewer) at the eye. */
+	ve[0] = 0.0f; ve[1] = 0.0f; ve[2] = 1.0f;
+	if (context->LightModelLocalViewer)
+	{
+		GLfloat l = (GLfloat)sqrt((double)(P[0]*P[0] + P[1]*P[1] + P[2]*P[2]));
+		if (l > 0.0f)
+		{
+			ve[0] = -P[0] / l; ve[1] = -P[1] / l; ve[2] = -P[2] / l;
+		}
+	}
+
+	for (i = 0; i < nl; i++)
+	{
+		const light_Prep *p = &lp[i];
+		const MGLLight *L = p->L;
+		GLfloat vp[3], att = 1.0f, spot = 1.0f, ndl, ndh, f;
+
+		if (p->point)
+		{
+			GLfloat d;
+			vp[0] = p->pos[0] - P[0];
+			vp[1] = p->pos[1] - P[1];
+			vp[2] = p->pos[2] - P[2];
+			d = (GLfloat)sqrt((double)(vp[0]*vp[0] + vp[1]*vp[1] + vp[2]*vp[2]));
+			if (d > 0.0f)
+			{
+				f = 1.0f / d;
+				vp[0] *= f; vp[1] *= f; vp[2] *= f;
+			}
+			f = p->k0 + p->k1 * d + p->k2 * d * d;
+			att = (f > 0.0f) ? 1.0f / f : 1.0f;
+		}
+		else
+		{
+			vp[0] = p->pos[0]; vp[1] = p->pos[1]; vp[2] = p->pos[2];
+		}
+
+		if (p->spotcos > -1.5f)
+		{
+			GLfloat sc = -(vp[0]*p->sdir[0] + vp[1]*p->sdir[1] + vp[2]*p->sdir[2]);
+			spot = (sc < p->spotcos) ? 0.0f : light_Pow(sc, p->spotexp);
+		}
+		f = att * spot;
+		if (f == 0.0f)
+			continue;
+
+		ndl = N[0]*vp[0] + N[1]*vp[1] + N[2]*vp[2];
+		if (ndl < 0.0f)
+			ndl = 0.0f;
+		ndh = 0.0f;
+		if (ndl > 0.0f && spec)
+		{
+			if (p->hconst)
+				ndh = N[0]*p->h[0] + N[1]*p->h[1] + N[2]*p->h[2];
+			else
+			{
+				GLfloat h[3], hl;
+				h[0] = vp[0] + ve[0]; h[1] = vp[1] + ve[1]; h[2] = vp[2] + ve[2];
+				hl = (GLfloat)sqrt((double)(h[0]*h[0] + h[1]*h[1] + h[2]*h[2]));
+				ndh = (hl > 0.0f) ? (N[0]*h[0] + N[1]*h[1] + N[2]*h[2]) / hl : 0.0f;
+			}
+			ndh = light_PowLookup(pt, ndh);
+		}
+
+		for (k = 0; k < 3; k++)
+			c[k] += f * (L->Ambient[k] * ma[k] + ndl * L->Diffuse[k] * mdf[k]
+			             + ndh * L->Specular[k] * ms[k]);
+	}
+
+	out->r = light_Clamp(c[0]);
+	out->g = light_Clamp(c[1]);
+	out->b = light_Clamp(c[2]);
+	out->a = light_Clamp(mdf[3]);
+}
+
+int light_CpuBegin(GLcontext context)
+{
+	light_Prep lp[MGL_MAX_LIGHTS];
+	GLfloat inv[16], it[9];
+	const GLfloat *ptf, *ptb = NULL;
+	int n, need, nl, i, k, two, cmmask;
+	GLboolean cmf, cmb, needp;
+
+	n = (int)context->VertexBufferPointer;
+	if (n <= 0 || !light_NeedsCpu(context))
+		return 0;
+	/* Multitextured draws keep the shader: with lighting off they would take
+	 * the multitexture shaders that read no vertex colour (unlit), while the
+	 * lit one draws at least the first light, as before. */
+	if (d_DrawIsMultitex(context))
+		return 0;
+
+	two  = context->LightModelTwoSide ? 1 : 0;
+	need = two ? 2 * n : n;
+	if (need > context->CpuLitCap)
+	{
+		MGLColor *buf = (MGLColor *)malloc((size_t)need * sizeof(MGLColor));
+		if (buf == NULL)
+			return 0;           /* drawn by the shader: wrong, but drawn */
+		if (context->CpuLitSave)
+			free(context->CpuLitSave);
+		context->CpuLitSave = buf;
+		context->CpuLitCap  = need;
+	}
+
+	/* The normal matrix: the inverse-transpose of the modelview's 3x3, row by
+	 * row (draw.c's lit tail builds the same one). */
+	if (m_Invert4(CurrentMV->v, inv))
+	{
+		#define b(x) (inv[OF_##x])
+		it[0] = b(11); it[1] = b(21); it[2] = b(31);
+		it[3] = b(12); it[4] = b(22); it[5] = b(32);
+		it[6] = b(13); it[7] = b(23); it[8] = b(33);
+		#undef b
+	}
+	else
+	{
+		for (k = 0; k < 9; k++)
+			it[k] = (k % 4 == 0) ? 1.0f : 0.0f;
+	}
+
+	/* The enabled lights. GL_POSITION and GL_SPOT_DIRECTION are stored in
+	 * eye space already (GLLightfv applies the modelview of the time). The
+	 * eye position of a vertex is needed only for a point light, a spot cone
+	 * or a local viewer. */
+	needp = context->LightModelLocalViewer;
+	nl = 0;
+	for (i = 0; i < MGL_MAX_LIGHTS; i++)
+	{
+		const MGLLight *L = &context->Light[i];
+		light_Prep *p;
+
+		if (!(context->LightMask & (1U << i)))
+			continue;
+		p = &lp[nl++];
+		p->L = L;
+		p->hconst = GL_FALSE;
+		if (L->Position[3] != 0.0f)
+		{
+			p->point  = GL_TRUE;
+			p->pos[0] = L->Position[0] / L->Position[3];
+			p->pos[1] = L->Position[1] / L->Position[3];
+			p->pos[2] = L->Position[2] / L->Position[3];
+			p->k0 = L->ConstantAttenuation;
+			p->k1 = L->LinearAttenuation;
+			p->k2 = L->QuadraticAttenuation;
+			needp = GL_TRUE;
+		}
+		else
+		{
+			GLfloat l = (GLfloat)sqrt((double)(L->Position[0]*L->Position[0]
+			            + L->Position[1]*L->Position[1] + L->Position[2]*L->Position[2]));
+			p->point = GL_FALSE;
+			if (l == 0.0f) l = 1.0f;
+			p->pos[0] = L->Position[0] / l;
+			p->pos[1] = L->Position[1] / l;
+			p->pos[2] = L->Position[2] / l;
+			p->k0 = 1.0f; p->k1 = 0.0f; p->k2 = 0.0f;
+			if (!context->LightModelLocalViewer)
+			{
+				/* Light and viewer both at infinity: one half vector for
+				 * every vertex. */
+				GLfloat hl;
+				p->h[0] = p->pos[0]; p->h[1] = p->pos[1]; p->h[2] = p->pos[2] + 1.0f;
+				hl = (GLfloat)sqrt((double)(p->h[0]*p->h[0] + p->h[1]*p->h[1] + p->h[2]*p->h[2]));
+				if (hl > 0.0f)
+				{
+					p->h[0] /= hl; p->h[1] /= hl; p->h[2] /= hl;
+				}
+				p->hconst = GL_TRUE;
+			}
+		}
+		p->spotcos = -2.0f;
+		p->spotexp = L->SpotExponent;
+		if (L->SpotCutoff != 180.0f)
+		{
+			GLfloat l = (GLfloat)sqrt((double)(L->SpotDirection[0]*L->SpotDirection[0]
+			            + L->SpotDirection[1]*L->SpotDirection[1]
+			            + L->SpotDirection[2]*L->SpotDirection[2]));
+			if (l == 0.0f) l = 1.0f;
+			p->sdir[0] = L->SpotDirection[0] / l;
+			p->sdir[1] = L->SpotDirection[1] / l;
+			p->sdir[2] = L->SpotDirection[2] / l;
+			p->spotcos = (GLfloat)cos((double)L->SpotCutoff * 3.14159265358979 / 180.0);
+			needp = GL_TRUE;
+		}
+	}
+
+	cmmask = light_FaceMask(context->ColorMaterialFace);
+	cmf = (context->ColorMaterial_State && (cmmask & 1)) ? GL_TRUE : GL_FALSE;
+	cmb = (context->ColorMaterial_State && (cmmask & 2)) ? GL_TRUE : GL_FALSE;
+	ptf = light_PowTable(context->Material.Shininess);
+	if (two)
+		ptb = light_PowTable(context->BackMaterial.Shininess);
+
+	/*
+	 * THE FAST CASE: every light directional, no spot, the viewer at infinity
+	 * -- GLTron's world and trails, two lights, two-sided, the trails with
+	 * GL_COLOR_MATERIAL. As in light_Fold, every channel is K0 + K1 * C (C the
+	 * vertex colour, K1 zero without colour material), and both K are sums of
+	 * per-light constants weighted by n.l and (n.h)^s. So the constants are
+	 * folded per draw and face, and a vertex costs its normal, the dot products
+	 * (shared by both faces: the back face's are the negated ones) and a
+	 * multiply-add per term. The 68881 arithmetic is what CPU lighting costs on
+	 * a PiStorm (about 1 us per vertex and face through light_Shade).
+	 */
+	if (!needp)
+	{
+		typedef struct
+		{
+			GLfloat b0[3], b1[3];                  /* base: K0 and K1 parts */
+			GLfloat d0[MGL_MAX_LIGHTS][3], d1[MGL_MAX_LIGHTS][3];
+			GLfloat s0[MGL_MAX_LIGHTS][3], s1[MGL_MAX_LIGHTS][3];
+			GLfloat a0, a1;                        /* alpha = a0 + a1 * C.a */
+			GLboolean spec;
+		} face_Fold;
+		face_Fold ff[2];
+		GLenum md = context->ColorMaterialMode;
+		int f;
+
+		for (f = 0; f < (two ? 2 : 1); f++)
+		{
+			const MGLMaterial *m = (f == 0) ? &context->Material : &context->BackMaterial;
+			GLboolean on = (f == 0) ? cmf : cmb;
+			GLboolean tE = (GLboolean)(on && md == GL_EMISSION);
+			GLboolean tA = (GLboolean)(on && (md == GL_AMBIENT || md == GL_AMBIENT_AND_DIFFUSE));
+			GLboolean tD = (GLboolean)(on && (md == GL_DIFFUSE || md == GL_AMBIENT_AND_DIFFUSE));
+			GLboolean tS = (GLboolean)(on && md == GL_SPECULAR);
+			face_Fold *q = &ff[f];
+
+			q->spec = GL_FALSE;
+			for (k = 0; k < 3; k++)
+			{
+				GLfloat amb = context->LightModelAmbient[k];
+				for (i = 0; i < nl; i++)
+					amb += lp[i].L->Ambient[k];
+				q->b0[k] = (tE ? 0.0f : m->Emission[k]) + (tA ? 0.0f : amb * m->Ambient[k]);
+				q->b1[k] = (tE ? 1.0f : 0.0f) + (tA ? amb : 0.0f);
+				for (i = 0; i < nl; i++)
+				{
+					const MGLLight *L = lp[i].L;
+					q->d0[i][k] = tD ? 0.0f : L->Diffuse[k] * m->Diffuse[k];
+					q->d1[i][k] = tD ? L->Diffuse[k] : 0.0f;
+					q->s0[i][k] = tS ? 0.0f : L->Specular[k] * m->Specular[k];
+					q->s1[i][k] = tS ? L->Specular[k] : 0.0f;
+					if (q->s0[i][k] != 0.0f || q->s1[i][k] != 0.0f)
+						q->spec = GL_TRUE;
+				}
+			}
+			q->a0 = tD ? 0.0f : m->Diffuse[3];
+			q->a1 = tD ? 1.0f : 0.0f;
+		}
+
+		for (i = 0; i < n; i++)
+		{
+			MGLVertex *v = &context->VertexBuffer[i];
+			const MGLNormal *no;
+			GLfloat N[3], d[MGL_MAX_LIGHTS], hd[MGL_MAX_LIGHTS], l;
+			int nbp, j;
+
+			nbp = (context->NormalBufferPointer > 0 || g_mglv3d_vb_normals) ? (int)v->normal : 0;
+			no  = &context->NormalBuffer[nbp];
+			if (nbp == 0 && no->x == 0.0f && no->y == 0.0f && no->z == 0.0f)
+				no = &s_light_defnormal;   /* GL's initial normal, as d_PackNormal3 */
+			N[0] = it[0]*no->x + it[1]*no->y + it[2]*no->z;
+			N[1] = it[3]*no->x + it[4]*no->y + it[5]*no->z;
+			N[2] = it[6]*no->x + it[7]*no->y + it[8]*no->z;
+			if (context->Normalize_State)
+			{
+				l = (GLfloat)sqrt((double)(N[0]*N[0] + N[1]*N[1] + N[2]*N[2]));
+				if (l > 0.0f)
+				{
+					l = 1.0f / l;
+					N[0] *= l; N[1] *= l; N[2] *= l;
+				}
+			}
+			for (j = 0; j < nl; j++)
+			{
+				d[j]  = N[0]*lp[j].pos[0] + N[1]*lp[j].pos[1] + N[2]*lp[j].pos[2];
+				hd[j] = (ff[0].spec || (two && ff[1].spec))
+				        ? N[0]*lp[j].h[0] + N[1]*lp[j].h[1] + N[2]*lp[j].h[2] : 0.0f;
+			}
+			context->CpuLitSave[i] = v->color;
+
+			for (f = (two ? 1 : 0); f >= 0; f--)
+			{
+				const face_Fold *q = &ff[f];
+				const MGLColor *vc = &context->CpuLitSave[i];
+				GLfloat k0[3], k1[3], sg = (f == 0) ? 1.0f : -1.0f;
+				MGLColor *o = (f == 0) ? &v->color : &context->CpuLitSave[n + i];
+
+				k0[0] = q->b0[0]; k0[1] = q->b0[1]; k0[2] = q->b0[2];
+				k1[0] = q->b1[0]; k1[1] = q->b1[1]; k1[2] = q->b1[2];
+				for (j = 0; j < nl; j++)
+				{
+					GLfloat dd = sg * d[j], s;
+
+					if (dd <= 0.0f)
+						continue;
+					k0[0] += dd * q->d0[j][0]; k0[1] += dd * q->d0[j][1]; k0[2] += dd * q->d0[j][2];
+					k1[0] += dd * q->d1[j][0]; k1[1] += dd * q->d1[j][1]; k1[2] += dd * q->d1[j][2];
+					if (q->spec)
+					{
+						s = light_PowLookup((f == 0) ? ptf : ptb, sg * hd[j]);
+						k0[0] += s * q->s0[j][0]; k0[1] += s * q->s0[j][1]; k0[2] += s * q->s0[j][2];
+						k1[0] += s * q->s1[j][0]; k1[1] += s * q->s1[j][1]; k1[2] += s * q->s1[j][2];
+					}
+				}
+				o->r = light_Clamp(k0[0] + k1[0] * vc->r);
+				o->g = light_Clamp(k0[1] + k1[1] * vc->g);
+				o->b = light_Clamp(k0[2] + k1[2] * vc->b);
+				o->a = light_Clamp(q->a0 + q->a1 * vc->a);
+			}
+		}
+		goto done;
+	}
+
+	for (i = 0; i < n; i++)
+	{
+		MGLVertex *v = &context->VertexBuffer[i];
+		const MGLNormal *no;
+		GLfloat P[3], N[3], w, l;
+		int nbp;
+
+		if (needp)
+		{
+			#define a(x) (CurrentMV->v[OF_##x])
+			P[0] = a(11)*v->v.x + a(12)*v->v.y + a(13)*v->v.z + a(14)*v->v.w;
+			P[1] = a(21)*v->v.x + a(22)*v->v.y + a(23)*v->v.z + a(24)*v->v.w;
+			P[2] = a(31)*v->v.x + a(32)*v->v.y + a(33)*v->v.z + a(34)*v->v.w;
+			w    = a(41)*v->v.x + a(42)*v->v.y + a(43)*v->v.z + a(44)*v->v.w;
+			#undef a
+			if (w != 0.0f && w != 1.0f)
+			{
+				w = 1.0f / w;
+				P[0] *= w; P[1] *= w; P[2] *= w;
+			}
+		}
+		else
+		{
+			P[0] = 0.0f; P[1] = 0.0f; P[2] = 0.0f;
+		}
+
+		/* The vertex's own normal, as draw.c's texgen reads it. */
+		nbp = (context->NormalBufferPointer > 0 || g_mglv3d_vb_normals) ? (int)v->normal : 0;
+		no  = &context->NormalBuffer[nbp];
+		if (nbp == 0 && no->x == 0.0f && no->y == 0.0f && no->z == 0.0f)
+			no = &s_light_defnormal;       /* GL's initial normal, as d_PackNormal3 */
+		N[0] = it[0]*no->x + it[1]*no->y + it[2]*no->z;
+		N[1] = it[3]*no->x + it[4]*no->y + it[5]*no->z;
+		N[2] = it[6]*no->x + it[7]*no->y + it[8]*no->z;
+		if (context->Normalize_State)
+		{
+			l = (GLfloat)sqrt((double)(N[0]*N[0] + N[1]*N[1] + N[2]*N[2]));
+			if (l > 0.0f)
+			{
+				l = 1.0f / l;
+				N[0] *= l; N[1] *= l; N[2] *= l;
+			}
+		}
+
+		context->CpuLitSave[i] = v->color;
+		if (two)
+		{
+			GLfloat NB[3];
+			NB[0] = -N[0]; NB[1] = -N[1]; NB[2] = -N[2];
+			light_Shade(context, lp, nl, P, NB, &context->BackMaterial, ptb, &v->color, cmb,
+			            &context->CpuLitSave[n + i]);
+		}
+		light_Shade(context, lp, nl, P, N, &context->Material, ptf, &v->color, cmf, &v->color);
+	}
+
+done:
+	context->CpuLitN        = n;
+	context->CpuLitBack     = two ? &context->CpuLitSave[n] : NULL;
+	context->CpuLitShade    = context->ShadeModel;
+	context->ShadeModel     = GL_SMOOTH;
+	context->Lighting_State = GL_FALSE;
+	return 1;
+}
+
+void light_CpuEnd(GLcontext context)
+{
+	int i;
+
+	for (i = 0; i < context->CpuLitN; i++)
+		context->VertexBuffer[i].color = context->CpuLitSave[i];
+	context->Lighting_State = GL_TRUE;
+	context->ShadeModel     = context->CpuLitShade;
+	context->CpuLitBack     = NULL;
+	context->CpuLitN        = 0;
 }

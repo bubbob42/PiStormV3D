@@ -1181,3 +1181,112 @@ void GLUnlockArrays(GLcontext context)
 	context->ArrayPointer.locksize  = 0;
 	g_mglv3d_lock_epoch++;
 }
+
+/*
+ * FOR THE SHELL'S DISPLAY LISTS (libraryroot dlist_shell.c): glArrayElement(i)
+ * inside glNewList. GL 1.1 compiles it with the arrays read at that moment, so
+ * changing an array after glEndList must not change the list; the shell
+ * records the values as the glTexCoord/glColor/glNormal/glVertex calls they
+ * amount to, and needs them read exactly as the gather above reads them (the
+ * little-endian promise, GL_INT positions, the colour layouts, two texture
+ * units). Reads the context's own state and the program's arrays only -- no
+ * buffer, no global -- so it needs no lock.
+ *
+ * v[0..3] position, v[4..7] colour, v[8..10] normal, v[11..12] unit 0's s and
+ * t, v[13..14] unit 1's. Returns which of them the arrays gave: the
+ * MGLV3D_DL_* bits of dlist_shell.c (0x01 colour, 0x02 normal, 0x04 unit 0, 0x08
+ * unit 1) and 0x10 for the position (no vertex without GL_VERTEX_ARRAY).
+ */
+GLuint mglv3d_ElementValues(GLcontext context, GLint i, GLfloat *v)
+{
+	const int le = (context->VertexArrayPipeline == GL_FALSE);
+	GLuint has = 0;
+	int k;
+
+	for (k = 0; k < 15; k++)
+		v[k] = 0.0f;
+	v[3] = 1.0f;
+	v[7] = 1.0f;
+
+	if ((context->ClientState & GLCS_VERTEX) && context->ArrayPointer.verts != NULL)
+	{
+		GLubyte *vb = context->ArrayPointer.verts + i * context->ArrayPointer.vertexstride;
+		int n = context->ArrayPointer.vertexsize;
+
+		for (k = 0; k < 4 && k < n; k++)
+		{
+			if (context->ArrayPointer.state & AP_FIXPOINT)
+				v[k] = (float)(GLint)v_LoadU32(&((const GLint *)vb)[k], le);
+			else
+				v[k] = v_LoadFloat(&((const GLfloat *)vb)[k], le);
+		}
+		has |= 0x10;
+	}
+
+	if ((context->ClientState & GLCS_COLOR) && context->ArrayPointer.colors != NULL)
+	{
+		GLubyte *c = context->ArrayPointer.colors + i * context->ArrayPointer.colorstride;
+		int r = 0, g = 1, b = 2, a = 3, bytes = 1, alpha = 1;
+
+		switch (context->ArrayPointer.colormode)
+		{
+			case MGLA_COLOR_FLOAT_RGB:   bytes = 0; alpha = 0; break;
+			case MGLA_COLOR_FLOAT_RGBA:  bytes = 0; break;
+			case MGLA_COLOR_UBYTE_RGB:   alpha = 0; break;
+			case MGLA_COLOR_UBYTE_ARGB:  a = 0; r = 1; g = 2; b = 3; break;
+			case MGLA_COLOR_UBYTE_BGR:   b = 0; r = 2; alpha = 0; break;
+			case MGLA_COLOR_UBYTE_BGRA:  b = 0; r = 2; break;
+			case MGLA_COLOR_UBYTE_RGBA:
+			default:                     break;
+		}
+		if (bytes)
+		{
+			v[4] = (GLfloat)c[r] / 255.0f;
+			v[5] = (GLfloat)c[g] / 255.0f;
+			v[6] = (GLfloat)c[b] / 255.0f;
+			if (alpha)
+				v[7] = (GLfloat)c[a] / 255.0f;
+		}
+		else
+		{
+			v[4] = v_LoadFloat(&((const GLfloat *)c)[0], le);
+			v[5] = v_LoadFloat(&((const GLfloat *)c)[1], le);
+			v[6] = v_LoadFloat(&((const GLfloat *)c)[2], le);
+			if (alpha)
+				v[7] = v_LoadFloat(&((const GLfloat *)c)[3], le);
+		}
+		has |= 0x01;
+	}
+
+	if ((context->ClientState & GLCS_NORMAL) && context->NormalArrayPointer != NULL)
+	{
+		const GLfloat *n = (const GLfloat *)((const GLubyte *)context->NormalArrayPointer
+		                                     + i * context->NormalArrayStep);
+
+		v[8]  = v_LoadFloat(&n[0], le);
+		v[9]  = v_LoadFloat(&n[1], le);
+		v[10] = v_LoadFloat(&n[2], le);
+		has |= 0x02;
+	}
+
+	if ((context->ClientState & GLCS_TEXTURE) && context->ArrayPointer.texcoords != NULL)
+	{
+		const GLfloat *t = (const GLfloat *)(context->ArrayPointer.texcoords
+		                                     + i * context->ArrayPointer.texcoordstride);
+
+		v[11] = v_LoadFloat(&t[0], le);
+		v[12] = (context->ArrayPointer.texcoordsize >= 2) ? v_LoadFloat(&t[1], le) : 0.0f;
+		has |= 0x04;
+	}
+
+	if ((context->ClientState & GLCS_TEXTURE1) && context->ArrayPointer.texcoords1 != NULL)
+	{
+		const GLfloat *t = (const GLfloat *)(context->ArrayPointer.texcoords1
+		                                     + i * context->ArrayPointer.texcoordstride1);
+
+		v[13] = v_LoadFloat(&t[0], le);
+		v[14] = (context->ArrayPointer.texcoordsize1 >= 2) ? v_LoadFloat(&t[1], le) : 0.0f;
+		has |= 0x08;
+	}
+	return has;
+}

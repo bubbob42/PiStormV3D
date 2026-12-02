@@ -1609,3 +1609,26 @@ void GLUDisk(GLUquadricObj *q, GLdouble inner, GLdouble outer,
 }
 
 
+/*
+ * FOR THE SHELL'S DISPLAY LISTS (libraryroot dlist_shell.c): a quadric's four
+ * settings -- normals, texture, draw style, orientation, in that order. A list
+ * that records gluSphere/gluCylinder/gluDisk keeps the settings the quadric
+ * had then, and replays them through a quadric of its own: GLU compiles the
+ * calls a quadric emits, so changing or deleting the quadric after glEndList
+ * must not change the list. The struct stays private to this file.
+ */
+void mglv3d_QuadricGet(const GLUquadricObj *q, GLenum *s)
+{
+    s[0] = q->normals;
+    s[1] = (GLenum)q->texture;
+    s[2] = q->drawStyle;
+    s[3] = q->orientation;
+}
+
+void mglv3d_QuadricSet(GLUquadricObj *q, const GLenum *s)
+{
+    q->normals     = s[0];
+    q->texture     = (GLboolean)s[1];
+    q->drawStyle   = s[2];
+    q->orientation = s[3];
+}

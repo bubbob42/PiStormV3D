@@ -85,6 +85,7 @@
  * cheaper than that class of bug.
  */
 extern void fog_Set(GLcontext context);
+extern int v_TexGenActive(GLcontext context);     /* draw.c */
 
 /* One recorded glBegin/glEnd block. */
 typedef struct
@@ -105,7 +106,27 @@ typedef struct
     GLboolean   direct_ok;
     GLboolean   gpu_failed;
     v3d_mem     gpu;
+    GLubyte     relatch;        /* DL_RL_*: set by the shell (mglv3d_DlSubBatch) */
+    GLfloat    *keep;           /* its own unit-0 s,t while texgen draws it (dl_ReplayBatch) */
+    GLubyte     rlhas;          /* DL_RL_*: refreshed at least once, with the values below */
+    MGLColor    rlcolor;        /* the values the last refresh wrote */
+    GLfloat     rlt0[2], rlt1[2];
 } dl_batch;
+
+/*
+ * A batch the shell's display lists made (dlist_shell.c, mglv3d_DlSub*) carries
+ * DL_RL_SHELL and says exactly which attributes its block never set: those take
+ * the value current at replay, as GL gives a vertex that specified none of its
+ * own. The shell knows from the recorded calls; the colour test above is only a
+ * guess (a block that set one colour before its first vertex looks the same as
+ * one that set none), so a shell batch does not use it. The values are the
+ * shell's MGLV3D_DL_* too.
+ */
+#define DL_RL_COLOR   0x01      /* the colour */
+#define DL_RL_NORMAL  0x02      /* the normal (vertices that kept the one at glBegin) */
+#define DL_RL_TEX0    0x04      /* unit 0's s, t (q as at glBegin: 1) */
+#define DL_RL_TEX1    0x08      /* unit 1's s, t */
+#define DL_RL_SHELL   0x80      /* made by the shell: the bits above decide */
 
 typedef struct
 {
@@ -143,6 +164,11 @@ static void dl_FreeGpu(dl_batch *b, GLboolean gpu_idle)
     b->gpu.hostptr = 0;
 }
 static GLenum   s_mode;         /* GL_COMPILE or GL_COMPILE_AND_EXECUTE */
+
+/* The shell's private list being built (mglv3d_DlSubOpen .. Close): a capture
+ * that finds no memory must not draw the block at glEndList. Never set across
+ * a context switch: the shell opens and closes it inside one locked call. */
+static GLboolean s_sub;
 
 /* ---------------------------------------------------------------- table ---- */
 
@@ -182,6 +208,7 @@ static void dl_FreeBatches(dl_list *L)
         free(L->batch[i].verts);
         free(L->batch[i].norms);
         free(L->batch[i].elems);
+        free(L->batch[i].keep);
     }
     free(L->batch);
     L->batch = NULL;
@@ -227,6 +254,7 @@ void dl_FreeAll(void)
     s_nlist     = 0;
     s_compiling = 0;
     s_mode      = 0;
+    s_sub       = GL_FALSE;
 }
 
 /* ---------------------------------------------------------------- names ---- */
@@ -430,7 +458,7 @@ GLboolean dl_CaptureBatch(GLcontext context)
         if (p == NULL)
         {
             GLFlagError(context, 1, GL_OUT_OF_MEMORY);
-            return GL_FALSE;                 /* draw it at least once */
+            return s_sub;                    /* draw it at least once (not the shell's) */
         }
         L->batch = p;
         L->cap   = cap;
@@ -456,7 +484,7 @@ GLboolean dl_CaptureBatch(GLcontext context)
         free(b->verts);
         free(b->norms);
         GLFlagError(context, 1, GL_OUT_OF_MEMORY);
-        return GL_FALSE;
+        return s_sub;
     }
     memcpy(b->verts, context->VertexBuffer, (size_t)nv * sizeof(MGLVertex));
     memcpy(b->norms, context->NormalBuffer, (size_t)nn * sizeof(MGLNormal));
@@ -477,7 +505,7 @@ GLboolean dl_CaptureBatch(GLcontext context)
             free(b->verts);
             free(b->norms);
             GLFlagError(context, 1, GL_OUT_OF_MEMORY);
-            return GL_FALSE;
+            return s_sub;
         }
         memcpy(b->elems, context->ElementIndex, (size_t)nv * sizeof(GLuint));
         b->draw = NULL;
@@ -608,6 +636,8 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
     DrawFn     save_dr  = context->CurrentDraw;
     GLboolean  save_uae = context->UsedArrayElement;
     GLboolean  save_rw  = context->VBRealW;
+    GLfloat   *keep;
+    GLboolean  texgen;
 
     if (b->nverts == 0)
         return;
@@ -618,7 +648,11 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
      * lit ones none. So a GL_FLAT batch with colours of its own goes through
      * the gathers, where each primitive takes its provoking vertex's colour
      * (draw.c, d_FlatDraw); a lit GL_FLAT one is declined in draw.c. */
-    if (b->direct_ok && (b->colour_agnostic || context->ShadeModel != GL_FLAT))
+    /* Not a shell batch whose normals or texcoords are relatched below: the GPU
+     * copy holds the ones it was made with, and the refresh writes only
+     * b->verts. */
+    if (b->direct_ok && !(b->relatch & (DL_RL_NORMAL | DL_RL_TEX0 | DL_RL_TEX1)) &&
+        (b->colour_agnostic || context->ShadeModel != GL_FLAT))
     {
         const GLubyte *g = dl_GpuCopy(context, b);
 
@@ -631,15 +665,110 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
      * vertex that specified no colour of its own the colour in force at execution,
      * and scene03 depends on it: glColor4f changes every frame, outside the list.
      */
-    if (b->colour_agnostic)
+    if (!(b->relatch & DL_RL_SHELL))
     {
-        GLuint i;
-        for (i = 0; i < b->nverts; i++)
+        if (b->colour_agnostic)
         {
-            b->verts[i].color.r = context->CurrentColor.r;
-            b->verts[i].color.g = context->CurrentColor.g;
-            b->verts[i].color.b = context->CurrentColor.b;
-            b->verts[i].color.a = context->CurrentColor.a;
+            GLuint i;
+            for (i = 0; i < b->nverts; i++)
+            {
+                b->verts[i].color.r = context->CurrentColor.r;
+                b->verts[i].color.g = context->CurrentColor.g;
+                b->verts[i].color.b = context->CurrentColor.b;
+                b->verts[i].color.a = context->CurrentColor.a;
+            }
+        }
+    }
+    else
+    {
+        /*
+         * A shell batch: exactly the attributes its block never set take the
+         * current value, as they would have when the block's calls ran now.
+         * The normal is by index: vertices before the block's first glNormal
+         * point at slot 0, which GLBegin filled with the normal current then,
+         * so slot 0 alone is refreshed. A texture coordinate the block never
+         * set has q 1, as GLBegin leaves it for such a vertex.
+         */
+        GLuint i;
+        GLubyte rl = b->relatch;
+
+        if ((rl & DL_RL_NORMAL) && b->nnorms > 0)
+            b->norms[0] = save_nb[save_nbp];
+        /* An attribute whose current value is the one this batch was last
+         * refreshed with needs no pass over its vertices (a list called every
+         * frame with the same texture coordinate, scene 3's 64,516 vertices). */
+        if ((b->rlhas & DL_RL_COLOR) && b->rlcolor.r == context->CurrentColor.r
+            && b->rlcolor.g == context->CurrentColor.g && b->rlcolor.b == context->CurrentColor.b
+            && b->rlcolor.a == context->CurrentColor.a)
+            rl &= (GLubyte)~DL_RL_COLOR;
+        if ((b->rlhas & DL_RL_TEX0) && b->rlt0[0] == context->CurTexU0 && b->rlt0[1] == context->CurTexV0)
+            rl &= (GLubyte)~DL_RL_TEX0;
+        if ((b->rlhas & DL_RL_TEX1) && b->rlt1[0] == context->CurTexU1 && b->rlt1[1] == context->CurTexV1)
+            rl &= (GLubyte)~DL_RL_TEX1;
+        if (rl & DL_RL_COLOR)
+            b->rlcolor = context->CurrentColor;
+        if (rl & DL_RL_TEX0)
+        {
+            b->rlt0[0] = context->CurTexU0;
+            b->rlt0[1] = context->CurTexV0;
+        }
+        if (rl & DL_RL_TEX1)
+        {
+            b->rlt1[0] = context->CurTexU1;
+            b->rlt1[1] = context->CurTexV1;
+        }
+        b->rlhas |= (GLubyte)(rl & (DL_RL_COLOR | DL_RL_TEX0 | DL_RL_TEX1));
+        if (rl & (DL_RL_COLOR | DL_RL_TEX0 | DL_RL_TEX1))
+        {
+            for (i = 0; i < b->nverts; i++)
+            {
+                MGLVertex *v = &b->verts[i];
+
+                if (rl & DL_RL_COLOR)
+                    v->color = context->CurrentColor;
+                if (rl & DL_RL_TEX0)
+                {
+                    v->v.u0 = context->CurTexU0;
+                    v->v.v0 = context->CurTexV0;
+                    v->q    = 1.0f;
+                }
+                if (rl & DL_RL_TEX1)
+                {
+                    v->v.u1 = context->CurTexU1;
+                    v->v.v1 = context->CurTexV1;
+                }
+            }
+        }
+    }
+
+    /*
+     * Texgen writes the coordinates it generates into the vertex buffer (draw.c
+     * v_RunTexGen), which during a replay is the batch: a block's OWN unit-0
+     * coordinates would be gone for every later replay without texgen. They are
+     * kept aside while such a draw runs (the copy made once, at the first one).
+     * A shell batch that takes the current coordinates refreshes them anyway.
+     */
+    keep = NULL;
+    texgen = (GLboolean)(v_TexGenActive(context) != 0);
+    if (texgen
+        && !((b->relatch & DL_RL_SHELL) && (b->relatch & DL_RL_TEX0)))
+    {
+        if (b->keep == NULL)
+            b->keep = (GLfloat *)malloc((size_t)b->nverts * 2 * sizeof(GLfloat));
+        keep = b->keep;
+        if (keep == NULL)
+        {
+            /* Without the copy the draw would spoil the batch for good. */
+            GLFlagError(context, 1, GL_OUT_OF_MEMORY);
+            return;
+        }
+        {
+            GLuint i;
+            for (i = 0; i < b->nverts; i++)
+            {
+                keep[2 * i]     = b->verts[i].v.u0;
+                keep[2 * i + 1] = b->verts[i].v.v0;
+            }
         }
     }
 
@@ -716,6 +845,20 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
         MGLUnlockDisplay(context);
 #endif
 
+    if (keep != NULL)
+    {
+        GLuint i;
+        for (i = 0; i < b->nverts; i++)
+        {
+            b->verts[i].v.u0 = keep[2 * i];
+            b->verts[i].v.v0 = keep[2 * i + 1];
+        }
+    }
+    /* texgen wrote over coordinates refreshed from the current one: the next
+     * replay refreshes them again, whatever the current value */
+    if (texgen)
+        b->rlhas &= (GLubyte)~DL_RL_TEX0;
+
     context->VertexBuffer        = save_vb;
     context->NormalBuffer        = save_nb;
     context->VertexBufferPointer = save_vbp;
@@ -739,4 +882,154 @@ void GLCallList(GLcontext context, GLuint list)
     L = &s_list[list];
     for (i = 0; i < L->count; i++)
         dl_ReplayBatch(context, &L->batch[i]);
+}
+
+/* -------------------------------------------------- the shell's batches ---- */
+/*
+ * The shell's display lists (dlist_shell.c) record CALLS, and a big glBegin/
+ * glEnd block replayed call by call costs one glVertex call a vertex: GLExcess
+ * scene 3 (one block of 64,516 vertices) ran at half the speed of this file's
+ * lists. At glEndList the shell therefore runs each plain block of the list
+ * once more into a private list here -- the capture above, so a batch draws
+ * exactly as GLEnd draws the block -- and replays the batch instead of the
+ * calls. The attribute values current before are put back afterwards, and
+ * the error state: glEndList changes no state, and a block that could not be
+ * made a batch keeps its calls, so nothing was lost to report.
+ *
+ *   name = mglv3d_DlSubOpen(c)       a private list (GL_COMPILE); 0: none
+ *   (one block's calls)              GLBegin .. GLEnd, the core's own
+ *   i = mglv3d_DlSubBatch(c, rl, nv, nn)  after each block: its batch, marked
+ *                                    with the attributes it never set; -1: none
+ *                                    (nv vertices and nn normals were sent:
+ *                                    a batch with fewer lost some to memory)
+ *   mglv3d_DlSubClose(c)             the list ends, the attributes come back
+ *   mglv3d_DlCallBatch(c, name, i)   replays batch i
+ *   GLDeleteLists(c, name, 1)        frees them
+ *
+ * One at a time, inside the shell's (locked) call on the running context.
+ */
+static struct
+{
+    MGLColor  color;
+    GLboolean updcolor;
+    v3d_u32   fixed;
+    MGLNormal n0, ncur;
+    GLuint    nbp, vbp;
+    GLfloat   u0, v0, q0, u1, v1, s, t, q;
+    GLboolean qvalid, realw, uae;
+    GLenum    prim, error;
+    DrawFn    draw;
+} s_saved;
+
+static GLuint s_subcount;       /* batches in the private list after the last block */
+
+GLuint mglv3d_DlSubOpen(GLcontext context)
+{
+    GLuint name;
+
+    /* Not while a list of this file is being made (the shell's lists keep
+     * programs away from it, so never in practice), nor inside a block: the
+     * capture reuses the vertex buffer an open block is filling. */
+    if (s_compiling != 0 || s_sub || context->CurrentPrimitive != GL_BASE)
+        return 0;
+    name = GLGenLists(context, 1);
+    if (name == 0)
+        return 0;
+
+    s_saved.color    = context->CurrentColor;
+    s_saved.updcolor = context->UpdateCurrentColor;
+    s_saved.fixed    = context->backend.fixed_color;
+    s_saved.nbp      = context->NormalBufferPointer;
+    s_saved.n0       = context->NormalBuffer[0];
+    s_saved.ncur     = context->NormalBuffer[context->NormalBufferPointer];
+    s_saved.vbp      = context->VertexBufferPointer;
+    s_saved.u0       = context->CurTexU0;
+    s_saved.v0       = context->CurTexV0;
+    s_saved.q0       = context->CurTexQ0;
+    s_saved.u1       = context->CurTexU1;
+    s_saved.v1       = context->CurTexV1;
+    s_saved.s        = context->CurrentTexS;
+    s_saved.t        = context->CurrentTexT;
+    s_saved.q        = context->CurrentTexQ;
+    s_saved.qvalid   = context->CurrentTexQValid;
+    s_saved.realw    = context->VBRealW;
+    s_saved.uae      = context->UsedArrayElement;
+    s_saved.prim     = context->CurrentPrimitive;
+    s_saved.draw     = context->CurrentDraw;
+    s_saved.error    = context->CurrentError;
+
+    s_compiling = name;
+    s_mode      = GL_COMPILE;
+    s_sub       = GL_TRUE;
+    s_subcount  = 0;
+    return name;
+}
+
+GLint mglv3d_DlSubBatch(GLcontext context, GLuint relatch, GLuint nverts, GLuint nnorms)
+{
+    dl_list  *L;
+    dl_batch *b;
+
+    (void)context;
+    if (!s_sub || s_compiling == 0)
+        return -1;
+    L = &s_list[s_compiling];
+    /* No new batch: an empty block (GLEnd draws nothing), or no memory for
+     * the copy -- the shell then keeps the block's calls. */
+    if (L->count == s_subcount)
+        return -1;
+    b = &L->batch[L->count - 1];
+    /* Vertices or normals the buffer could not grow for are dropped (with
+     * GL_OUT_OF_MEMORY): such a batch would draw the block short on every
+     * call, so it goes and the calls stay. */
+    if (b->nverts != nverts || b->nnorms != nnorms)
+    {
+        free(b->verts);
+        free(b->norms);
+        free(b->elems);
+        free(b->keep);
+        L->count--;
+        return -1;
+    }
+    b->relatch = (GLubyte)((relatch & 0x0F) | DL_RL_SHELL);
+    s_subcount = L->count;
+    return (GLint)(L->count - 1);
+}
+
+void mglv3d_DlSubClose(GLcontext context)
+{
+    if (!s_sub)
+        return;
+    s_compiling = 0;
+    s_mode      = 0;
+    s_sub       = GL_FALSE;
+
+    context->CurrentColor        = s_saved.color;
+    context->UpdateCurrentColor  = s_saved.updcolor;
+    context->backend.fixed_color = s_saved.fixed;
+    context->NormalBufferPointer = s_saved.nbp;
+    context->NormalBuffer[0]     = s_saved.n0;
+    context->NormalBuffer[s_saved.nbp] = s_saved.ncur;
+    context->VertexBufferPointer = s_saved.vbp;
+    context->CurTexU0            = s_saved.u0;
+    context->CurTexV0            = s_saved.v0;
+    context->CurTexQ0            = s_saved.q0;
+    context->CurTexU1            = s_saved.u1;
+    context->CurTexV1            = s_saved.v1;
+    context->CurrentTexS         = s_saved.s;
+    context->CurrentTexT         = s_saved.t;
+    context->CurrentTexQ         = s_saved.q;
+    context->CurrentTexQValid    = s_saved.qvalid;
+    context->VBRealW             = s_saved.realw;
+    context->UsedArrayElement    = s_saved.uae;
+    context->CurrentPrimitive    = s_saved.prim;
+    context->CurrentDraw         = s_saved.draw;
+    context->CurrentError        = s_saved.error;
+}
+
+void mglv3d_DlCallBatch(GLcontext context, GLuint list, GLuint index)
+{
+    if (list == 0 || list >= s_nlist || !s_list[list].inuse || index >= s_list[list].count)
+        return;
+    dl_ReplayBatch(context, &s_list[list].batch[index]);
 }

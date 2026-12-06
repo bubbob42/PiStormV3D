@@ -685,7 +685,8 @@ void GLGetMaterialfv(GLcontext context, GLenum face, GLenum pname, GLfloat *para
  * clamped to [0,1], alpha the material's diffuse alpha. light_CpuBegin and
  * light_CpuEnd bracket ONE draw call (GLEnd, the array draws, a list replay):
  * Begin saves the vertex colours, writes the lit ones, turns GL_LIGHTING off
- * and the shade model smooth for that draw; End puts all three back. The
+ * for that draw (and the shade model smooth for a two-sided or wireframe
+ * one); End puts all three back. The
  * vertex buffer can be a display list's own vertices, which is why the colours
  * are restored rather than left lit.
  *
@@ -693,8 +694,9 @@ void GLGetMaterialfv(GLcontext context, GLenum face, GLenum pname, GLfloat *para
  * well and parked after the saved ones; draw.c's two-sided wrapper swaps them
  * in for its back-face pass.
  *
- * GL_FLAT is drawn smooth, as the shader-lit path already draws it. A faceted
- * model carries a normal per face, so its three vertices light alike anyway.
+ * GL_FLAT stays flat: each primitive in its provoking vertex's lit colour
+ * (GL 1.1 2.13.7), through draw.c's unlit flat paths -- except two-sided and
+ * wireframe draws, which are drawn smooth (see light_CpuBegin).
  */
 extern int g_mglv3d_vb_gather;
 /* draw.c (31.0): set while an array draw's gather gave every vertex its own
@@ -1288,10 +1290,17 @@ done:
 	context->CpuLitN        = n;
 	context->CpuLitBack     = two ? &context->CpuLitSave[n] : NULL;
 	/* The program's shade model stays: under GL_FLAT the unlit flat path
-	 * (draw.c, d_FlatDraw/d_FlatHw) gives each primitive its provoking
-	 * vertex's colour, which is its CPU-lit one here, as GL's flat lighting
-	 * says. Forcing GL_SMOOTH drew Gouraud where one light drew facets. */
+	 * (draw.c, d_FlatDraw/d_FlatLocked/d_FlatHw) gives each primitive its
+	 * provoking vertex's colour, which is its CPU-lit one here, as GL's flat
+	 * lighting says. Forcing GL_SMOOTH drew Gouraud where one light drew
+	 * facets. Two exceptions draw smooth, as before: a two-sided draw (the
+	 * two-sided wrapper swaps the back colours into the vertices, but the
+	 * flat paths that draw a run in one colour take it once, from the front
+	 * ones) and a wireframe (its edges take the current colour under
+	 * GL_FLAT). */
 	context->CpuLitShade    = context->ShadeModel;
+	if (two || (context->CurPolygonMode != GL_FILL && context->CurPolygonMode == context->CurPolygonModeBack))
+		context->ShadeModel = GL_SMOOTH;
 	context->Lighting_State = GL_FALSE;
 	return 1;
 }

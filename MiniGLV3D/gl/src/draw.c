@@ -6161,8 +6161,10 @@ static GLboolean d_FlatDraw(GLcontext context, GLenum prim, int count, UBYTE v3d
 	 * without a colour array (every vertex gathered in the current colour);
 	 * a polygon whose first vertex has the current colour (a block with no
 	 * glColor after its first vertex, as every world surface of GLQuake); a
-	 * multitextured draw (no colour read). */
-	if (g_mglv3d_vb_gather != 0 && !(context->ClientState & GLCS_COLOR))
+	 * multitextured draw (no colour read). Not while the CPU lights the draw
+	 * (light.c, light_CpuBegin: CpuLitN vertices): the gathered vertices then
+	 * carry their lit colours, and the provoking one's is the face's. */
+	if (g_mglv3d_vb_gather != 0 && !(context->ClientState & GLCS_COLOR) && context->CpuLitN == 0)
 		return GL_FALSE;
 	if (prim == GL_POLYGON && d_SameColour(&context->VertexBuffer[0].color, &context->CurrentColor))
 		return GL_FALSE;
@@ -6201,9 +6203,11 @@ static GLboolean d_FlatLocked(GLcontext context, int nverts, const mglv3d_indexe
 		return d_FlatHw(context, V3D_PRIM_TRIANGLES, s_seq, nverts, ix);
 	/* Without a colour array every vertex has the current colour, which the
 	 * flat draw takes anyway: nothing to look at (GLQuake's world surfaces are
-	 * such draws, thousands of triangles a frame -- scanning them cost 5 %). */
+	 * such draws, thousands of triangles a frame -- scanning them cost 5 %).
+	 * Unless the CPU lights the draw (CpuLitN): the vertices then carry their
+	 * lit colours. */
 	if (context->ShadeModel != GL_FLAT || context->Lighting_State || g_mglv3d_direct
-	    || !(context->ClientState & GLCS_COLOR) || d_Multitextured(context))
+	    || (!(context->ClientState & GLCS_COLOR) && context->CpuLitN == 0) || d_Multitextured(context))
 		return GL_FALSE;
 	ntri = ix->nidx / 3;
 	if (ntri < 1)

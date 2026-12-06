@@ -578,6 +578,16 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
         }
     }
 
+    /* The block's vertices carry their own colours unless it is colour
+     * agnostic, when they carry the current one (vertexbuffer_min.c). */
+    {
+        extern int g_mglv3d_colour_seen;
+
+        g_mglv3d_colour_seen = (!b->colour_agnostic ||
+                                context->CurrentColor.r != 1.0f || context->CurrentColor.g != 1.0f ||
+                                context->CurrentColor.b != 1.0f || context->CurrentColor.a != 1.0f);
+    }
+
     context->VertexBuffer        = b->verts;
     context->NormalBuffer        = b->norms;
     context->VertexBufferPointer = b->nverts;

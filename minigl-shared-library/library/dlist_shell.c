@@ -66,7 +66,23 @@ extern const MGLDispatchTable *Sh_BaseTable(void);   /* its entries without a li
 extern const MGLDispatchTable *Sh_BaseOf(const MGLDispatchTable *t);   /* t's, ditto */
 extern GLcontext Sh_TaskContext(void);
 extern MGLDispatchTable *Sh_TableOf(GLcontext c);  /* the table that holds c, or NULL */
+extern int Sh_Enter(GLcontext c);                   /* the lock, c running (FALSE: not live) */
+extern void Sh_Leave(void);
 #define EXE (*Sh_BaseTable())   /* what a recorder runs under GL_COMPILE_AND_EXECUTE */
+
+/* The backend's lists (dlist.c): a private list holds a list's plain blocks
+ * as batches (Compile, below). The mask bits are dlist.c's DL_RL_*. */
+extern GLuint mglv3d_DlSubOpen(GLcontext c);
+extern GLint mglv3d_DlSubBatch(GLcontext c, GLuint relatch, GLuint nverts, GLuint nnorms);
+extern void mglv3d_DlSubClose(GLcontext c);
+extern void mglv3d_DlCallBatch(GLcontext c, GLuint list, GLuint index);
+extern void GLDeleteLists(GLcontext c, GLuint list, GLsizei range);
+#define MGLV3D_DL_COLOR   0x01
+#define MGLV3D_DL_NORMAL  0x02
+#define MGLV3D_DL_TEX0    0x04
+#define MGLV3D_DL_TEX1    0x08
+#define DL_TEX0_4F        0x100     /* S_BATCH: the block's last unit-0 coordinate was a glTexCoord4f */
+#define DL_ATTRS (MGLV3D_DL_COLOR | MGLV3D_DL_NORMAL | MGLV3D_DL_TEX0 | MGLV3D_DL_TEX1)
 
 #define DL_ERROR(x, err) GLFlagError((x), 1, (err))
 
@@ -79,7 +95,8 @@ enum
 {
     S_V, S_U, S_B, S_UU, S_UB, S_UUU, S_UUUU, S_BBBB,
     S_F, S_FF, S_FFF, S_FFFF, S_UF, S_UFF, S_UUF, S_UP, S_UUP, S_P16,
-    S_D, S_DD, S_D6, S_FU, S_FFU, S_CALL, S_QUAD
+    S_D, S_DD, S_D6, S_FU, S_FFU, S_CALL, S_QUAD,
+    S_BATCH                     /* a plain block as a backend batch (Compile) */
 };
 
 typedef void (*FnV)(GLcontext);
@@ -112,6 +129,7 @@ struct DList
     ULONG *op;
     ULONG n, cap;               /* longwords used, allocated */
     ULONG used;                 /* the name is a list (glGenLists or glNewList) */
+    ULONG sub;                  /* the backend's private list with its batches, 0: none */
 };
 
 /* A context's lists (made at the first list call, kept in the map below) */
@@ -210,12 +228,18 @@ static BOOL Grow(struct ShellDL *dl, ULONG need)
     return TRUE;
 }
 
-static void Empty(struct DList *L)
+/* x: the list's context, running (inside its call) -- its batches go too; NULL
+ * when the context goes (MGLDeleteContext frees its backend lists, and a
+ * forgotten one can never run again) */
+static void Empty(struct DList *L, GLcontext x)
 {
     if (L->op != NULL)
         FreeVec(L->op);
     L->op = NULL;
     L->n = L->cap = 0;
+    if (L->sub != 0 && x != NULL)
+        GLDeleteLists(x, L->sub, 1);
+    L->sub = 0;
 }
 
 /* Room for a call of nargs argument words in the list being made: its
@@ -705,16 +729,116 @@ static BOOL OtherCompiles(MGLDispatchTable *t)
 
 /* --- replay ---------------------------------------------------------------------------- */
 
-static void Run(GLcontext x, struct ShellDL *dl, ULONG name)
+static void Run(GLcontext x, struct ShellDL *dl, ULONG name);
+
+/* One recorded call p (its header word first) */
+static void Exec(GLcontext x, struct ShellDL *dl, const ULONG *p)
 {
-    struct DList *L;
-    const ULONG *p;
-    const ULONG *a;
-    ULONG n, at;
-    APTR fn;
+    const ULONG *a = p + 2;
+    APTR fn = (APTR) p[1];
+    ULONG n = p[0] & 0xffff;
     GLfloat v[16];
     union DBits d[6];
     ULONG i;
+
+    switch (p[0] >> 16)
+    {
+        case S_V:    ((FnV) fn)(x); break;
+        case S_U:    ((FnU) fn)(x, a[0]); break;
+        case S_B:    ((FnB) fn)(x, (GLboolean) a[0]); break;
+        case S_UU:   ((FnUU) fn)(x, a[0], a[1]); break;
+        case S_UB:   ((FnUB) fn)(x, a[0], (GLboolean) a[1]); break;
+        case S_UUU:  ((FnUUU) fn)(x, a[0], a[1], a[2]); break;
+        case S_UUUU: ((FnUUUU) fn)(x, a[0], a[1], a[2], a[3]); break;
+        case S_BBBB: ((FnBBBB) fn)(x, (GLboolean) a[0], (GLboolean) a[1], (GLboolean) a[2],
+                                   (GLboolean) a[3]); break;
+        case S_F:    ((FnF) fn)(x, FU(a[0])); break;
+        case S_FF:   ((FnFF) fn)(x, FU(a[0]), FU(a[1])); break;
+        case S_FFF:  ((FnFFF) fn)(x, FU(a[0]), FU(a[1]), FU(a[2])); break;
+        case S_FFFF: ((FnFFFF) fn)(x, FU(a[0]), FU(a[1]), FU(a[2]), FU(a[3])); break;
+        case S_UF:   ((FnUF) fn)(x, a[0], FU(a[1])); break;
+        case S_UFF:  ((FnUFF) fn)(x, a[0], FU(a[1]), FU(a[2])); break;
+        case S_UUF:  ((FnUUF) fn)(x, a[0], a[1], FU(a[2])); break;
+        case S_UP:
+            for (i = 0; i < a[1] && i < 16; i++)
+                v[i] = FU(a[2 + i]);
+            ((FnUP) fn)(x, a[0], v);
+            break;
+        case S_UUP:
+            for (i = 0; i < a[2] && i < 16; i++)
+                v[i] = FU(a[3 + i]);
+            ((FnUUP) fn)(x, a[0], a[1], v);
+            break;
+        case S_P16:
+            for (i = 0; i < 16; i++)
+                v[i] = FU(a[i]);
+            ((FnP16) fn)(x, v);
+            break;
+        case S_D:
+        case S_DD:
+        case S_D6:
+            for (i = 0; i < 6 && 2 * i + 1 < n - 2; i++)
+            {
+                d[i].u[0] = a[2 * i];
+                d[i].u[1] = a[2 * i + 1];
+            }
+            if ((p[0] >> 16) == S_D)
+                ((FnD) fn)(x, d[0].d);
+            else if ((p[0] >> 16) == S_DD)
+                ((FnDD) fn)(x, d[0].d, d[1].d);
+            else
+                ((FnD6) fn)(x, d[0].d, d[1].d, d[2].d, d[3].d, d[4].d, d[5].d);
+            break;
+        case S_FU:   ((FnFU) fn)(x, FU(a[0]), (GLint) a[1]); break;
+        case S_FFU:  ((FnFFU) fn)(x, FU(a[0]), FU(a[1]), (GLint) a[2]); break;
+        case S_CALL: Run(x, dl, a[0]); break;
+        case S_QUAD:
+            if (a[0] == Q_SPHERE)
+                LIB.GLUSphere((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLint) a[5], (GLint) a[6]);
+            else if (a[0] == Q_CYLINDER)
+                LIB.GLUCylinder((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLdouble) FU(a[3]),
+                                (GLdouble) FU(a[4]), (GLint) a[5], (GLint) a[6]);
+            else if (a[0] == Q_DISK)
+                LIB.GLUDisk((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLdouble) FU(a[3]),
+                            (GLint) a[5], (GLint) a[6]);
+            else if (a[0] == Q_CUBE)
+                LIB.GLUTSolidCube((GLdouble) FU(a[2]));
+            else if (a[0] == Q_SSPHERE)
+                LIB.GLUTSolidSphere((GLdouble) FU(a[2]), (GLint) a[5], (GLint) a[6]);
+            else if (a[0] == Q_CONE)
+                LIB.GLUTSolidCone((GLdouble) FU(a[2]), (GLdouble) FU(a[3]), (GLint) a[5], (GLint) a[6]);
+            else if (a[0] == Q_TORUS)
+                LIB.GLUTSolidTorus((GLdouble) FU(a[2]), (GLdouble) FU(a[3]), (GLint) a[5], (GLint) a[6]);
+            else
+                LIB.GLUTSolidDodecahedron();
+            break;
+        case S_BATCH:
+            /* What the block's calls leave current, set FIRST: the draw reads
+             * some of it as GLEnd would have, after the calls (a flat-shaded
+             * triangle takes the current colour, draw.c's fixed_color). Only
+             * attributes the block sets are set here, and only ones it never
+             * sets are refreshed in the batch, so the two do not meet. */
+            if (a[2] & MGLV3D_DL_COLOR)
+                LIB.GLColor4f(x, FU(a[3]), FU(a[4]), FU(a[5]), FU(a[6]));
+            if (a[2] & MGLV3D_DL_NORMAL)
+                LIB.GLNormal3f(x, FU(a[7]), FU(a[8]), FU(a[9]));
+            if (a[2] & MGLV3D_DL_TEX0)
+            {
+                if (a[2] & DL_TEX0_4F)
+                    LIB.GLTexCoord4f(x, FU(a[10]), FU(a[11]), FU(a[12]), FU(a[13]));
+                else
+                    LIB.GLTexCoord2f(x, FU(a[10]), FU(a[11]));
+            }
+            if (a[2] & MGLV3D_DL_TEX1)
+                LIB.GLMultiTexCoord2fARB(x, GL_TEXTURE1_ARB, FU(a[14]), FU(a[15]));
+            mglv3d_DlCallBatch(x, a[0], a[1]);
+            break;
+    }
+}
+
+static void Run(GLcontext x, struct ShellDL *dl, ULONG name)
+{
+    ULONG n, at;
 
     if (name == 0 || name >= dl->nlist || !dl->list[name].used || dl->depth >= DL_NESTING)
         return;
@@ -723,87 +847,219 @@ static void Run(GLcontext x, struct ShellDL *dl, ULONG name)
      * itself under GL_COMPILE_AND_EXECUTE) may grow, and move */
     for (at = 0; at < dl->list[name].n; at += n)
     {
-        L = &dl->list[name];
-        p = L->op + at;
-        n = p[0] & 0xffff;
-        fn = (APTR) p[1];
-        a = p + 2;
-        switch (p[0] >> 16)
-        {
-            case S_V:    ((FnV) fn)(x); break;
-            case S_U:    ((FnU) fn)(x, a[0]); break;
-            case S_B:    ((FnB) fn)(x, (GLboolean) a[0]); break;
-            case S_UU:   ((FnUU) fn)(x, a[0], a[1]); break;
-            case S_UB:   ((FnUB) fn)(x, a[0], (GLboolean) a[1]); break;
-            case S_UUU:  ((FnUUU) fn)(x, a[0], a[1], a[2]); break;
-            case S_UUUU: ((FnUUUU) fn)(x, a[0], a[1], a[2], a[3]); break;
-            case S_BBBB: ((FnBBBB) fn)(x, (GLboolean) a[0], (GLboolean) a[1], (GLboolean) a[2],
-                                       (GLboolean) a[3]); break;
-            case S_F:    ((FnF) fn)(x, FU(a[0])); break;
-            case S_FF:   ((FnFF) fn)(x, FU(a[0]), FU(a[1])); break;
-            case S_FFF:  ((FnFFF) fn)(x, FU(a[0]), FU(a[1]), FU(a[2])); break;
-            case S_FFFF: ((FnFFFF) fn)(x, FU(a[0]), FU(a[1]), FU(a[2]), FU(a[3])); break;
-            case S_UF:   ((FnUF) fn)(x, a[0], FU(a[1])); break;
-            case S_UFF:  ((FnUFF) fn)(x, a[0], FU(a[1]), FU(a[2])); break;
-            case S_UUF:  ((FnUUF) fn)(x, a[0], a[1], FU(a[2])); break;
-            case S_UP:
-                for (i = 0; i < a[1] && i < 16; i++)
-                    v[i] = FU(a[2 + i]);
-                ((FnUP) fn)(x, a[0], v);
-                break;
-            case S_UUP:
-                for (i = 0; i < a[2] && i < 16; i++)
-                    v[i] = FU(a[3 + i]);
-                ((FnUUP) fn)(x, a[0], a[1], v);
-                break;
-            case S_P16:
-                for (i = 0; i < 16; i++)
-                    v[i] = FU(a[i]);
-                ((FnP16) fn)(x, v);
-                break;
-            case S_D:
-            case S_DD:
-            case S_D6:
-                for (i = 0; i < 6 && 2 * i + 1 < n - 2; i++)
-                {
-                    d[i].u[0] = a[2 * i];
-                    d[i].u[1] = a[2 * i + 1];
-                }
-                if ((p[0] >> 16) == S_D)
-                    ((FnD) fn)(x, d[0].d);
-                else if ((p[0] >> 16) == S_DD)
-                    ((FnDD) fn)(x, d[0].d, d[1].d);
-                else
-                    ((FnD6) fn)(x, d[0].d, d[1].d, d[2].d, d[3].d, d[4].d, d[5].d);
-                break;
-            case S_FU:   ((FnFU) fn)(x, FU(a[0]), (GLint) a[1]); break;
-            case S_FFU:  ((FnFFU) fn)(x, FU(a[0]), FU(a[1]), (GLint) a[2]); break;
-            case S_CALL: Run(x, dl, a[0]); break;
-            case S_QUAD:
-                if (a[0] == Q_SPHERE)
-                    LIB.GLUSphere((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLint) a[5], (GLint) a[6]);
-                else if (a[0] == Q_CYLINDER)
-                    LIB.GLUCylinder((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLdouble) FU(a[3]),
-                                    (GLdouble) FU(a[4]), (GLint) a[5], (GLint) a[6]);
-                else if (a[0] == Q_DISK)
-                    LIB.GLUDisk((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLdouble) FU(a[3]),
-                                (GLint) a[5], (GLint) a[6]);
-                else if (a[0] == Q_CUBE)
-                    LIB.GLUTSolidCube((GLdouble) FU(a[2]));
-                else if (a[0] == Q_SSPHERE)
-                    LIB.GLUTSolidSphere((GLdouble) FU(a[2]), (GLint) a[5], (GLint) a[6]);
-                else if (a[0] == Q_CONE)
-                    LIB.GLUTSolidCone((GLdouble) FU(a[2]), (GLdouble) FU(a[3]), (GLint) a[5], (GLint) a[6]);
-                else if (a[0] == Q_TORUS)
-                    LIB.GLUTSolidTorus((GLdouble) FU(a[2]), (GLdouble) FU(a[3]), (GLint) a[5], (GLint) a[6]);
-                else
-                    LIB.GLUTSolidDodecahedron();
-                break;
-        }
+        n = dl->list[name].op[at] & 0xffff;
+        Exec(x, dl, dl->list[name].op + at);
         if (dl->list == NULL || !dl->list[name].used)
             break;                  /* (cannot happen: no recorded call deletes a list) */
     }
     dl->depth--;
+}
+
+/* --- plain blocks as backend batches (glEndList) ----------------------------------------
+ * Replaying a list call by call costs one glVertex call a vertex: GLExcess's
+ * scene 3, one glBegin(GL_QUADS) block of 64,516 vertices, ran at half the
+ * speed it reaches with the backend's own lists. RadeonGL (rgldlist.c, 0.23)
+ * gathers a list's plain geometry at glEndList into arrays its card keeps;
+ * here the fast path is the backend's lists (dlist.c: a block's finished
+ * vertex buffer, drawn by GLEnd's own code). So at glEndList each plain block
+ * of the list runs once more into a private backend list, and the list
+ * replays that batch in place of the block's calls.
+ *
+ * A plain block: glBegin, then only glVertex, glColor, glNormal, glTexCoord
+ * and glMultiTexCoord (units 0 and 1), then glEnd. RadeonGL's rules for the
+ * attributes: one the block never sets is the value current at replay (the
+ * backend refreshes it: mglv3d_DlSubBatch's mask); one it sets before its
+ * first vertex is the block's own; one whose first vertices take the current
+ * value and later ones the block's own is neither -- that block stays calls.
+ * After the batch the current values are the last ones the block set, as
+ * after its calls (the S_BATCH call keeps them, and sets them before the
+ * batch draws, as the calls had before GLEnd). Blocks with anything else
+ * (glMaterial, glArrayElement, glCallList, ...) stay calls. */
+
+#define BATCH_ARGS 16   /* S_BATCH: list, batch, set mask, colour 4, normal 3, unit 0 4, unit 1 2 */
+
+/* The block whose glBegin is at offset 'at': TRUE when it is plain. *end is
+ * the offset after its glEnd, *rl the attributes it never sets, fin[0..13]
+ * S_BATCH's arguments 2..15 (what it leaves current), cnt[0] its vertices and
+ * cnt[1] its normals plus one (the backend's slot 0). */
+static BOOL Plain(const struct DList *L, ULONG at, ULONG *end, ULONG *rl, ULONG *fin, ULONG *cnt)
+{
+    const ULONG *p = L->op + at;
+    ULONG k, n, shape, bit, had = 0, early = 0, verts = 0, norms = 0, i;
+    APTR fn;
+
+    if ((p[0] >> 16) != S_U || (APTR) p[1] != FN(GLBegin) || p[2] > GL_POLYGON)
+        return FALSE;
+    for (i = 0; i < 14; i++)
+        fin[i] = 0;
+    for (k = at + (p[0] & 0xffff); k < L->n; k += n)
+    {
+        p = L->op + k;
+        n = p[0] & 0xffff;
+        shape = p[0] >> 16;
+        fn = (APTR) p[1];
+        if (fn == FN(GLEnd) && shape == S_V)
+            break;
+        if (fn == FN(GLVertex4f) && shape == S_FFFF)
+        {
+            verts++;
+            continue;
+        }
+        if (fn == FN(GLColor4f) && shape == S_FFFF)
+        {
+            bit = MGLV3D_DL_COLOR;
+            for (i = 0; i < 4; i++)
+                fin[1 + i] = p[2 + i];
+        }
+        else if (fn == FN(GLNormal3f) && shape == S_FFF)
+        {
+            bit = MGLV3D_DL_NORMAL;
+            norms++;
+            for (i = 0; i < 3; i++)
+                fin[5 + i] = p[2 + i];
+        }
+        else if (fn == FN(GLTexCoord2f) && shape == S_FF)
+        {
+            bit = MGLV3D_DL_TEX0;
+            fin[8] = p[2];
+            fin[9] = p[3];
+            fin[0] &= ~DL_TEX0_4F;
+        }
+        else if (fn == FN(GLTexCoord4f) && shape == S_FFFF)
+        {
+            bit = MGLV3D_DL_TEX0;
+            for (i = 0; i < 4; i++)
+                fin[8 + i] = p[2 + i];
+            fin[0] |= DL_TEX0_4F;
+        }
+        else if (fn == FN(GLMultiTexCoord2fARB) && shape == S_UFF && p[2] == GL_TEXTURE0_ARB)
+        {
+            bit = MGLV3D_DL_TEX0;
+            fin[8] = p[3];
+            fin[9] = p[4];
+            fin[0] &= ~DL_TEX0_4F;
+        }
+        else if (fn == FN(GLMultiTexCoord2fARB) && shape == S_UFF && p[2] == GL_TEXTURE1_ARB)
+        {
+            bit = MGLV3D_DL_TEX1;
+            fin[12] = p[3];
+            fin[13] = p[4];
+        }
+        else
+            return FALSE;           /* anything else: the block stays calls */
+        if (verts == 0)
+            early |= bit;
+        else if (!(early & bit))
+            return FALSE;           /* first vertices took the current value, later ones its own */
+        had |= bit;
+    }
+    if (k >= L->n || verts == 0)
+        return FALSE;               /* no glEnd in the list, or no vertex */
+    *end = k + n;
+    *rl = DL_ATTRS & ~had;
+    fin[0] |= had;
+    cnt[0] = verts;
+    cnt[1] = norms + 1;
+    return TRUE;
+}
+
+/* glEndList: the list's plain blocks into a private backend list, each
+ * replaced by its batch. Nothing changes when a step finds no memory (the
+ * calls stay). x is running (inside its glEndList call). */
+static void Compile(GLcontext x, struct DList *L)
+{
+    ULONG at, n, end, rl, nb, k, i, size, made = 0;
+    ULONG fin[14], cnt[2];
+    ULONG *blk = NULL;          /* per plain block: at, end, batch index (or ~0) */
+    ULONG *op;
+    GLuint sub;
+    GLint ix;
+
+    /* how many plain blocks */
+    nb = 0;
+    for (at = 0; at < L->n; at += n)
+    {
+        n = L->op[at] & 0xffff;
+        if (Plain(L, at, &end, &rl, fin, cnt))
+        {
+            nb++;
+            n = end - at;
+        }
+    }
+    if (nb == 0)
+        return;
+    blk = (ULONG *) AllocVec(nb * 3 * 4, MEMF_ANY);
+    if (blk == NULL)
+        return;
+    sub = mglv3d_DlSubOpen(x);
+    if (sub == 0)
+    {
+        FreeVec(blk);
+        return;
+    }
+    /* each block's calls once more, into the private list */
+    k = 0;
+    size = L->n;
+    for (at = 0; at < L->n && k < nb; at += n)
+    {
+        n = L->op[at] & 0xffff;
+        if (!Plain(L, at, &end, &rl, fin, cnt))
+            continue;
+        n = end - at;
+        for (i = at; i < end; i += L->op[i] & 0xffff)
+            Exec(x, NULL, L->op + i);
+        ix = mglv3d_DlSubBatch(x, rl, cnt[0], cnt[1]);
+        blk[3 * k] = at;
+        blk[3 * k + 1] = end;
+        blk[3 * k + 2] = (ix >= 0) ? (ULONG) ix : ~0UL;
+        if (ix >= 0)
+        {
+            size = size - (end - at) + 2 + BATCH_ARGS;
+            made++;
+        }
+        k++;
+    }
+    mglv3d_DlSubClose(x);
+    if (size == L->n && made == 0)
+    {
+        GLDeleteLists(x, sub, 1);   /* no block made a batch */
+        FreeVec(blk);
+        return;
+    }
+    /* the list again, each block that made a batch as one S_BATCH call */
+    op = (ULONG *) AllocVec((size ? size : 1) * 4, MEMF_ANY);
+    if (op == NULL)
+    {
+        GLDeleteLists(x, sub, 1);
+        FreeVec(blk);
+        return;
+    }
+    n = 0;                      /* longwords written */
+    at = 0;
+    for (k = 0; k < nb; k++)
+    {
+        if (blk[3 * k + 2] == ~0UL)
+            continue;           /* no batch: its calls stay (copied with the rest) */
+        CopyMem(L->op + at, op + n, (blk[3 * k] - at) * 4);
+        n += blk[3 * k] - at;
+        Plain(L, blk[3 * k], &end, &rl, fin, cnt);
+        op[n] = ((ULONG) S_BATCH << 16) | (2 + BATCH_ARGS);
+        op[n + 1] = 0;
+        op[n + 2] = sub;
+        op[n + 3] = blk[3 * k + 2];
+        for (i = 0; i < 14; i++)
+            op[n + 4 + i] = fin[i];
+        n += 2 + BATCH_ARGS;
+        at = blk[3 * k + 1];
+    }
+    CopyMem(L->op + at, op + n, (L->n - at) * 4);
+    n += L->n - at;
+    FreeVec(L->op);
+    L->op = op;
+    L->n = n;
+    L->cap = size ? size : 1;
+    L->sub = sub;
+    FreeVec(blk);
 }
 
 /* --- the six calls ---------------------------------------------------------------------- */
@@ -863,7 +1119,7 @@ void Shell_GLDeleteLists(GLcontext context, GLuint list, GLsizei range)
             break;                  /* past the table no name is a list ((1, 0x7FFFFFFF) went round 2^31 times) */
         if (n == 0 || !dl->list[n].used || n == dl->compiling)
             continue;               /* the list being made: kept until glEndList */
-        Empty(&dl->list[n]);
+        Empty(&dl->list[n], context);
         dl->list[n].used = 0;
     }
 }
@@ -913,7 +1169,7 @@ void Shell_GLNewList(GLcontext context, GLuint list, GLenum mode)
         DL_ERROR(context, GL_OUT_OF_MEMORY);
         return;
     }
-    Empty(&dl->list[list]);         /* a name made again is replaced */
+    Empty(&dl->list[list], context);   /* a name made again is replaced */
     dl->list[list].used = 1;
     dl->compiling = list;
     dl->mode = mode;
@@ -935,11 +1191,23 @@ void Shell_GLEndList(GLcontext context)
     }
     {
         MGLDispatchTable *t = dl->table;
+        ULONG name = dl->compiling;
 
         dl->table = NULL;           /* first: a table rewrite meanwhile must not put them back */
         dl->compiling = 0;
         if (!OtherCompiles(t))
             Swap(t, FALSE);
+        /* Its plain blocks as backend batches, on the RUNNING context: under
+         * the lock, as a wrapped call. With one context glEndList came in
+         * direct, and a program making a second context switches the backend
+         * away once this task's direct call is over (BeforeMake) -- a switch
+         * in the middle of Compile left the private list "being made" and
+         * every later glEnd of this context captured into it. Sh_Enter tells
+         * BeforeMake the direct call is over, waits for the new context, and
+         * makes this one run again. */
+        if (Sh_Enter(context))
+            Compile(context, &dl->list[name]);
+        Sh_Leave();
     }
     if (dl->full)
         DL_ERROR(context, GL_OUT_OF_MEMORY);   /* calls were lost */
@@ -1077,7 +1345,7 @@ void ShDL_Free(GLcontext x)
     if (dl->compiling != 0 && dl->table != NULL && !OtherCompiles(dl->table))
         Swap(dl->table, FALSE);
     for (i = 0; i < dl->nlist; i++)
-        Empty(&dl->list[i]);
+        Empty(&dl->list[i], NULL);
     if (dl->list != NULL)
         FreeVec(dl->list);
     FreeVec(dl);

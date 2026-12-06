@@ -28,6 +28,21 @@ extern int Shell_GLUTEnterGameMode(void);
 extern void Shell_GLUTLeaveGameMode(void);
 extern void Shell_GLUTMainLoop(void);
 
+/* Display lists recorded as calls, and glGet's list names (dlist_shell.c). */
+extern GLuint Shell_GLGenLists(GLcontext context, GLsizei range);
+extern void Shell_GLDeleteLists(GLcontext context, GLuint list, GLsizei range);
+extern GLboolean Shell_GLIsList(GLcontext context, GLuint list);
+extern void Shell_GLNewList(GLcontext context, GLuint list, GLenum mode);
+extern void Shell_GLEndList(GLcontext context);
+extern void Shell_GLCallList(GLcontext context, GLuint list);
+extern void Shell_GLGetIntegerv(GLcontext context, GLenum pname, GLint *params);
+extern void Shell_GLGetFloatv(GLcontext context, GLenum pname, GLfloat *params);
+extern void Shell_GLGetBooleanv(GLcontext context, GLenum pname, GLboolean *params);
+extern void Shell_GLGetDoublev(GLcontext context, GLenum pname, GLdouble *params);
+
+/* A quadric a display list still holds is not freed (dlist_shell.c). */
+extern void Shell_GLUDeleteQuadric(GLUquadricObj *q);
+
 const MGLDispatchTable MiniGLDispatchTable = {
     MINIGL_DISPATCH_ABI_VERSION,
     (ULONG)sizeof(MGLDispatchTable),
@@ -70,10 +85,10 @@ const MGLDispatchTable MiniGLDispatchTable = {
     GLFrontFace,
     GLFrustum,
     GLGenTextures,
-    GLGetBooleanv,
+    Shell_GLGetBooleanv,
     GLGetError,
-    GLGetFloatv,
-    GLGetIntegerv,
+    Shell_GLGetFloatv,
+    Shell_GLGetIntegerv,
     GLGetString,
     GLHint,
     GLIsEnabled,
@@ -184,7 +199,7 @@ const MGLDispatchTable MiniGLDispatchTable = {
     GLEdgeFlag,
     GLEdgeFlagPointer,
     GLEdgeFlagv,
-    GLGetDoublev,
+    Shell_GLGetDoublev,
     GLGetPointerv,
     GLIndexi,
     GLIndexiv,
@@ -210,18 +225,18 @@ const MGLDispatchTable MiniGLDispatchTable = {
     GLGetMaterialfv,
 
     /* core GL -- display lists */
-    GLGenLists,
-    GLDeleteLists,
-    GLIsList,
-    GLNewList,
-    GLEndList,
-    GLCallList,
+    Shell_GLGenLists,
+    Shell_GLDeleteLists,
+    Shell_GLIsList,
+    Shell_GLNewList,
+    Shell_GLEndList,
+    Shell_GLCallList,
 
     /* GLU */
     GLUBuild2DMipmaps,
     GLUErrorString,
     GLUNewQuadric,
-    GLUDeleteQuadric,
+    Shell_GLUDeleteQuadric,
     GLUQuadricNormals,
     GLUQuadricTexture,
     GLUQuadricDrawStyle,

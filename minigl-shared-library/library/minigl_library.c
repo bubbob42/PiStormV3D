@@ -205,6 +205,11 @@ static int cache_next = 0;
 extern void mglv3d_ContextSwitch(GLcontext from, GLcontext to);
 extern int (*mglv3d_LoopGuard)(GLcontext context, int enter);
 extern void Sh_FillWrapped(MGLDispatchTable *t);
+extern void ShDL_TableReset(MGLDispatchTable *t);   /* dlist_shell.c */
+extern void ShDL_TableGone(MGLDispatchTable *t);
+extern void ShDL_Free(GLcontext x);
+extern void ShDL_Abandon(GLcontext x);
+extern void ShDL_FreeAll(void);
 
 static int RecFind(GLcontext c)
 {
@@ -281,6 +286,7 @@ static void Retable(void)
                 sizeof(MGLDispatchTable));
         table[i]->currentContext = &slot_ctx[i];
         direct[i] = want;
+        ShDL_TableReset(table[i]);       /* a list being made keeps its recorders */
     }
 }
 
@@ -348,6 +354,58 @@ static void EnterLock(void)
     }
 }
 
+/* For dlist_shell.c: the calling task's own table (NULL without one), the
+ * entries a table has without a list's recorders, and the task's context. */
+MGLDispatchTable *Sh_TaskTable(void)
+{
+    MGLDispatchTable *t = 0;
+    ULONG i;
+
+    Forbid();
+    i = TaskSlot(FindTask(NULL));
+    if (i < OPENERS)
+        t = table[i];
+    Permit();
+    return t;
+}
+
+const MGLDispatchTable *Sh_BaseOf(const MGLDispatchTable *t)
+{
+    ULONG i;
+
+    for (i = 0; i < OPENERS; i++)
+        if (t != 0 && table[i] == t)
+            return direct[i] ? &MiniGLDispatchTable : &s_wrapped;
+    return &s_wrapped;
+}
+
+const MGLDispatchTable *Sh_BaseTable(void)
+{
+    return Sh_BaseOf(Sh_TaskTable());
+}
+
+/* The table that holds context c: the calling task's own when its slot does,
+ * else any table whose slot holds it (a drawing subtask's program), else
+ * NULL. */
+MGLDispatchTable *Sh_TableOf(GLcontext c)
+{
+    MGLDispatchTable *t = 0;
+    ULONG i;
+
+    if (c == (GLcontext)0)
+        return 0;
+    Forbid();
+    i = TaskSlot(FindTask(NULL));
+    if (i < OPENERS && table[i] != 0 && slot_ctx[i] == c)
+        t = table[i];
+    else
+        for (i = 0; i < OPENERS && t == 0; i++)
+            if (table[i] != 0 && slot_ctx[i] == c)
+                t = table[i];
+    Permit();
+    return t;
+}
+
 /* The wrappers' entry for a slot with a context argument: TRUE when the call
  * is to be made. */
 int Sh_Enter(GLcontext c)
@@ -374,6 +432,13 @@ int Sh_EnterNullOk(GLcontext c)
 
 /* The calling task's context for slots without a context argument: its own
  * table's slot, or for a task without one the context of its last call. */
+static GLcontext TaskContext(void);
+
+GLcontext Sh_TaskContext(void)
+{
+    return TaskContext();
+}
+
 static GLcontext TaskContext(void)
 {
     struct Task *me = FindTask(NULL);
@@ -484,6 +549,8 @@ static BOOL Record(GLcontext c, struct Task *me)
                 k = j;
     if (k < 0)
         return FALSE;
+    if (rec_ctx[k] != (GLcontext)0)
+        ShDL_Free(rec_ctx[k]);           /* a forgotten context: it can never run or be deleted again */
     Forbid();
     rec_ctx[k] = c;
     rec_owner[k] = me;
@@ -549,6 +616,7 @@ static void Forget(int k)
     rec_live[k] = FALSE;
     if (s_ncontexts > 0)
         s_ncontexts--;
+    ShDL_Abandon(c);                     /* a list it was making: abandoned, recorders out */
     if (mini_CurrentContext == c)
         mini_CurrentContext = (GLcontext)0;
     if (s_glut_ctx == c)
@@ -677,6 +745,7 @@ void Shell_MGLDeleteContext(GLcontext context)
             s_running = context;
         }
         mini_CurrentContext = context;
+        ShDL_Free(context);              /* its lists (and recorders, if one was being made) */
         MGLDeleteContext(context);
         Unrecord(k);
         SingleIfOne();
@@ -741,6 +810,7 @@ static void GlutGoneIfCleared(void)
 
     ObtainSemaphore(&ctx_lock);
     if (s_glut_ctx != (GLcontext)0 && mini_CurrentContext != s_glut_ctx) {
+        ShDL_Free(s_glut_ctx);
         k = RecFind(s_glut_ctx);
         if (k >= 0)
             Unrecord(k);
@@ -790,8 +860,10 @@ static void ForgetTask(struct Task *me, ULONG i)
             cache_task[n] = 0;
             cache_ctx[n] = (GLcontext)0;
         }
-    if (i < OPENERS && table[i] != 0)
+    if (i < OPENERS && table[i] != 0) {
+        ShDL_TableGone(table[i]);        /* a list being made through it is abandoned */
         slot_ctx[i] = (GLcontext)0;
+    }
     Retable();                           /* no table stays direct on a forgotten context */
     if (s_multi && s_ncontexts <= 1)
         s_single_due = TRUE;
@@ -1045,6 +1117,7 @@ static BPTR LibClose(
         mini_CurrentContext = (GLcontext)0;
         s_multi = FALSE;
         s_single_due = FALSE;
+        ShDL_FreeAll();                  /* forgotten contexts' lists too */
         Retable();
     }
 #else

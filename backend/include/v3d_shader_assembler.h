@@ -473,6 +473,15 @@ enum {
     V3D_SHADER_VARIANT_FRAGMENT_TEXTURED_SMOOTH_ENVADD_ALPHATEST_NOTEQUAL,
     V3D_SHADER_VARIANT_FRAGMENT_TEXTURED_SMOOTH_ENVADD_ALPHATEST_NEVER,
 
+    /* An unlit multitextured draw with a vertex colour (GL: unit 0 modulates
+     * the primary colour): the multitexture vertex shader with a colour
+     * passthrough, paired with FRAGMENT_LIT_MULTITEXTURE, which reads the
+     * colour as four varyings; and that fragment shader with the GL_GREATER
+     * alpha test, for a multitextured draw under the alpha test. Appended:
+     * from the byteswap pair on slot n holds variant n, so draw.c names them. */
+    V3D_SHADER_VARIANT_VERTEX_MULTITEXTURE_COLOUR,
+    V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER,
+
     /* Counts the entries above: no literal to keep in step, so two appends
      * merged from different changes cannot leave it short. */
     V3D_MAX_SHADER_VARIANTS

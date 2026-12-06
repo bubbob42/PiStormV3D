@@ -160,9 +160,11 @@ struct ShellDL
     struct DList pend;          /* ... its calls so far: list[compiling] keeps the old list until glEndList */
     ULONG mode;                 /* GL_COMPILE or GL_COMPILE_AND_EXECUTE */
     MGLDispatchTable *table;    /* the task table whose entries point here */
-    ULONG depth;                /* glCallList nesting while replaying */
     ULONG full;                 /* a call that found no memory: GL_OUT_OF_MEMORY at glEndList */
     GLUquadricObj *rq;          /* the quadric the recorded quadric calls replay through */
+    ULONG running;              /* Run is replaying (its nesting below) */
+    ULONG nest_name[DL_NESTING];    /* Run's nested glCallLists: the list, and where it goes on */
+    ULONG nest_at[DL_NESTING];
 };
 
 union FBits
@@ -575,12 +577,37 @@ static void Rec_GLRotatefEXTs(GLcontext x, GLfloat s, GLfloat c, const GLint xyz
  * GLUT solids (no quadric) are recorded the same way. */
 enum { Q_SPHERE, Q_CYLINDER, Q_DISK, Q_CUBE, Q_SSPHERE, Q_CONE, Q_TORUS, Q_DODECA };
 
+/* The context a context-less call (GLU, GLUT) records into: the calling
+ * task's (Sh_TaskContext). A program's drawing subtask whose calls went
+ * direct has none on record -- the shell never saw a call of it -- and its
+ * GLU call was lost (neither recorded nor run). It came through a table
+ * holding a list's recorders, so through the table of a context making one:
+ * that context, when only one is making a list (always so in direct mode,
+ * where one context lives). NULL when none or several are. */
+static GLcontext RecContext(void)
+{
+    GLcontext x = Sh_TaskContext();
+    GLcontext one = (GLcontext)0;
+    int i, n = 0;
+
+    if (x != (GLcontext)0)
+        return x;
+    Forbid();
+    for (i = 0; i < SHDL_MAX; i++)
+        if (dl_ctx[i] != (GLcontext)0 && dl_state[i] != NULL && dl_state[i]->compiling != 0) {
+            one = dl_ctx[i];
+            n++;
+        }
+    Permit();
+    return (n == 1) ? one : (GLcontext)0;
+}
+
 /* [kind] [normals texture style orientation] [a b c] [s1 s2] */
 static BOOL RShape(GLUquadricObj *q, ULONG kind, float a, float b, float c, LONG s1, LONG s2)
 {
     ULONG v[10];
     GLenum st[4];
-    GLcontext x = Sh_TaskContext();
+    GLcontext x = RecContext();
     struct ShellDL *dl;
     ULONG i;
 
@@ -669,7 +696,7 @@ static void Rec_GLUPerspective(GLfloat fovy, GLfloat aspect, GLfloat zn, GLfloat
     v[1] = UF(aspect);
     v[2] = UF(zn);
     v[3] = UF(zf);
-    if (Rec(Sh_TaskContext(), S_G4, FN(GLUPerspective), 4, v))
+    if (Rec(RecContext(), S_G4, FN(GLUPerspective), 4, v))
         EXE.GLUPerspective(fovy, aspect, zn, zf);
 }
 
@@ -681,7 +708,7 @@ static void Rec_GLULookAt(GLfloat ex, GLfloat ey, GLfloat ez, GLfloat cx, GLfloa
     v[0] = UF(ex); v[1] = UF(ey); v[2] = UF(ez);
     v[3] = UF(cx); v[4] = UF(cy); v[5] = UF(cz);
     v[6] = UF(ux); v[7] = UF(uy); v[8] = UF(uz);
-    if (Rec(Sh_TaskContext(), S_G9, FN(GLULookAt), 9, v))
+    if (Rec(RecContext(), S_G9, FN(GLULookAt), 9, v))
         EXE.GLULookAt(ex, ey, ez, cx, cy, cz, ux, uy, uz);
 }
 
@@ -755,16 +782,22 @@ static const struct
 #undef SW
 };
 
+/* Under Forbid: minigl_library.c rewrites a task's table (another program
+ * made or deleted a context: Retable) under Forbid too, and a swap it cut in
+ * two left backend entries in a table it had just wrapped -- unlocked calls
+ * on another program's state. (Nested in the callers that hold Forbid.) */
 static void Swap(MGLDispatchTable *t, BOOL in)
 {
     ULONG i;
     APTR *e;
 
+    Forbid();
     for (i = 0; i < sizeof(swap) / sizeof(swap[0]); i++)
     {
         e = (APTR *) ((UBYTE *) t + swap[i].off);
         *e = in ? swap[i].rec : *(APTR *) ((UBYTE *) Sh_BaseOf(t) + swap[i].off);
     }
+    Permit();
 }
 
 /* TRUE when a list is still being made through table t (by any context). */
@@ -783,9 +816,7 @@ static BOOL OtherCompiles(MGLDispatchTable *t)
 
 /* --- replay ---------------------------------------------------------------------------- */
 
-static void Run(GLcontext x, struct ShellDL *dl, ULONG name);
-
-/* One recorded call p (its header word first) */
+/* One recorded call p (its header word first), but a nested glCallList (Run) */
 static void Exec(GLcontext x, struct ShellDL *dl, const ULONG *p)
 {
     const ULONG *a = p + 2;
@@ -846,7 +877,6 @@ static void Exec(GLcontext x, struct ShellDL *dl, const ULONG *p)
             break;
         case S_FU:   ((FnFU) fn)(x, FU(a[0]), (GLint) a[1]); break;
         case S_FFU:  ((FnFFU) fn)(x, FU(a[0]), FU(a[1]), (GLint) a[2]); break;
-        case S_CALL: Run(x, dl, a[0]); break;
         case S_QUAD:
             if (a[0] <= Q_DISK)
             {
@@ -903,23 +933,51 @@ static void Exec(GLcontext x, struct ShellDL *dl, const ULONG *p)
     }
 }
 
+/* A list, with the lists it calls (GL_MAX_LIST_NESTING deep), without
+ * recursion: a level cost about 110 bytes of the caller's stack (Exec's
+ * locals), so a list that calls itself 64 times overran a 4 KB stack. The
+ * nesting is kept in the context's list state instead. By offset: a list is
+ * never changed while it replays (the one being made is apart, and no
+ * recorded call makes or deletes one). */
+static BOOL Callable(const struct ShellDL *dl, ULONG name)
+{
+    return name != 0 && name < dl->nlist && dl->list[name].used;
+}
+
 static void Run(GLcontext x, struct ShellDL *dl, ULONG name)
 {
-    ULONG n, at;
+    const ULONG *p;
+    ULONG d, at;
 
-    if (name == 0 || name >= dl->nlist || !dl->list[name].used || dl->depth >= DL_NESTING)
-        return;
-    dl->depth++;
-    /* by offset (a list is never changed while it replays: the one being
-     * made is apart, and no recorded call makes or deletes one) */
-    for (at = 0; at < dl->list[name].n; at += n)
+    if (!Callable(dl, name) || dl->running)
+        return;                     /* (running: two tasks replaying on one context at once) */
+    dl->running = 1;
+    d = 0;
+    dl->nest_name[0] = name;
+    dl->nest_at[0] = 0;
+    for (;;)
     {
-        n = dl->list[name].op[at] & 0xffff;
-        Exec(x, dl, dl->list[name].op + at);
-        if (dl->list == NULL || !dl->list[name].used)
-            break;                  /* (cannot happen: no recorded call deletes a list) */
+        name = dl->nest_name[d];
+        at = dl->nest_at[d];
+        if (at >= dl->list[name].n)
+        {
+            if (d == 0)
+                break;
+            d--;                    /* back in the list that called it */
+            continue;
+        }
+        p = dl->list[name].op + at;
+        dl->nest_at[d] = at + (p[0] & 0xffff);
+        if ((p[0] >> 16) != S_CALL)
+            Exec(x, dl, p);
+        else if (Callable(dl, p[2]) && d + 1 < DL_NESTING)
+        {
+            d++;
+            dl->nest_name[d] = p[2];
+            dl->nest_at[d] = 0;
+        }
     }
-    dl->depth--;
+    dl->running = 0;
 }
 
 /* --- plain blocks as backend batches (glEndList) ----------------------------------------

@@ -18,9 +18,17 @@
  * Not recorded, as GL says: queries, the list calls themselves (but
  * glCallList), client array state and pointers, pixel storage and readback,
  * texture objects, glFlush/glFinish. Run at once as well, unlike GL (and as
- * in the backend): glTexImage2D/glTexSubImage2D and the vertex array draws.
- * GLU quadrics (gluSphere, gluCylinder, gluDisk) are recorded with their
- * quadric: it must outlive the list.
+ * in the backend): glTexImage2D/glTexSubImage2D and glDrawArrays/
+ * glDrawElements. glArrayElement is compiled as GL 1.1 says: the arrays are
+ * read when the list is made, and the list keeps the glTexCoord, glColor,
+ * glNormal and glVertex calls they amount to. GLU is compiled as the calls it
+ * makes: gluPerspective and gluLookAt are recorded (the backend's run past
+ * the table), and gluSphere, gluCylinder and gluDisk keep the quadric's
+ * settings, not the quadric (changing or deleting it later changes nothing).
+ *
+ * A name made again keeps its old list until glEndList (the new one is made
+ * apart): a glCallList of it inside its own glNewList runs the old one, and a
+ * list abandoned unfinished leaves the old one in place.
  *
  * The vector and double forms are recorded as the float call they amount to
  * (glVertex3fv as glVertex4f, glRotated as glRotatef, glColor4ub as
@@ -77,6 +85,14 @@ extern GLint mglv3d_DlSubBatch(GLcontext c, GLuint relatch, GLuint nverts, GLuin
 extern void mglv3d_DlSubClose(GLcontext c);
 extern void mglv3d_DlCallBatch(GLcontext c, GLuint list, GLuint index);
 extern void GLDeleteLists(GLcontext c, GLuint list, GLsizei range);
+/* glu.c: a quadric's four settings (normals, texture, draw style, orientation) */
+extern void mglv3d_QuadricGet(const GLUquadricObj *q, GLenum *s);
+extern void mglv3d_QuadricSet(GLUquadricObj *q, const GLenum *s);
+/* vertexelements.c: what glArrayElement(i) reads now -- v[0..3] position,
+ * [4..7] colour, [8..10] normal, [11..12] unit 0, [13..14] unit 1; returns the
+ * MGLV3D_DL_* bits the arrays gave, and DL_EL_VERTEX for the position */
+extern GLuint mglv3d_ElementValues(GLcontext c, GLint i, GLfloat *v);
+#define DL_EL_VERTEX      0x10
 #define MGLV3D_DL_COLOR   0x01
 #define MGLV3D_DL_NORMAL  0x02
 #define MGLV3D_DL_TEX0    0x04
@@ -96,7 +112,8 @@ enum
     S_V, S_U, S_B, S_UU, S_UB, S_UUU, S_UUUU, S_BBBB,
     S_F, S_FF, S_FFF, S_FFFF, S_UF, S_UFF, S_UUF, S_UP, S_UUP, S_P16,
     S_D, S_DD, S_D6, S_FU, S_FFU, S_CALL, S_QUAD,
-    S_BATCH                     /* a plain block as a backend batch (Compile) */
+    S_BATCH,                    /* a plain block as a backend batch (Compile) */
+    S_G4, S_G9                  /* GLU's matrix calls: floats, no context */
 };
 
 typedef void (*FnV)(GLcontext);
@@ -122,6 +139,8 @@ typedef void (*FnDD)(GLcontext, GLdouble, GLdouble);
 typedef void (*FnD6)(GLcontext, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble);
 typedef void (*FnFU)(GLcontext, GLfloat, GLint);
 typedef void (*FnFFU)(GLcontext, GLfloat, GLfloat, GLint);
+typedef void (*FnG4)(GLfloat, GLfloat, GLfloat, GLfloat);
+typedef void (*FnG9)(GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat);
 
 /* One list: its calls, each [shape << 16 | words] [function] [arguments] */
 struct DList
@@ -137,11 +156,13 @@ struct ShellDL
 {
     struct DList *list;         /* by name; name 0 is never a list */
     ULONG nlist;
-    ULONG compiling;            /* the list being made, 0 when none */
+    ULONG compiling;            /* the name being made, 0 when none */
+    struct DList pend;          /* ... its calls so far: list[compiling] keeps the old list until glEndList */
     ULONG mode;                 /* GL_COMPILE or GL_COMPILE_AND_EXECUTE */
     MGLDispatchTable *table;    /* the task table whose entries point here */
     ULONG depth;                /* glCallList nesting while replaying */
     ULONG full;                 /* a call that found no memory: GL_OUT_OF_MEMORY at glEndList */
+    GLUquadricObj *rq;          /* the quadric the recorded quadric calls replay through */
 };
 
 union FBits
@@ -250,7 +271,7 @@ static ULONG *Put(struct ShellDL *dl, ULONG shape, APTR fn, ULONG nargs)
     ULONG *p;
     ULONG cap;
 
-    L = &dl->list[dl->compiling];
+    L = &dl->pend;
     if (L->n + nargs + 2 > L->cap)
     {
         cap = L->cap ? L->cap * 2 : 256;
@@ -545,121 +566,154 @@ static void Rec_GLRotatefEXTs(GLcontext x, GLfloat s, GLfloat c, const GLint xyz
         EXE.GLRotatefEXTs(x, s, c, xyz);
 }
 
-/* gluSphere, gluCylinder, gluDisk: no context argument (the task's). The
- * quadric's settings live in glu.c's private struct, so the QUADRIC is kept,
- * with the call's arguments -- and kept alive: a quadric a list holds is not
- * freed by gluDeleteQuadric (Shell_GLUDeleteQuadric; it leaks, a few bytes,
- * rather than be replayed after it was freed). The GLUT solids (no quadric)
- * are kept the same way. */
+/* gluSphere, gluCylinder, gluDisk: no context argument (the task's). GLU
+ * compiles the calls a quadric makes, so the list keeps the quadric's settings
+ * as they are now (normals, texture, draw style, orientation; glu.c's struct
+ * is its own, mglv3d_QuadricGet) with the call's arguments, and replays them
+ * through a quadric of the context's own (dl->rq, made at the first such
+ * call): the program may change or delete its quadric after glEndList. The
+ * GLUT solids (no quadric) are recorded the same way. */
 enum { Q_SPHERE, Q_CYLINDER, Q_DISK, Q_CUBE, Q_SSPHERE, Q_CONE, Q_TORUS, Q_DODECA };
 
-#define KEEPQ 64
-static GLUquadricObj *s_keep_q[KEEPQ];      /* quadrics some list holds */
-
-static void KeepQuadric(GLUquadricObj *q)
+/* [kind] [normals texture style orientation] [a b c] [s1 s2] */
+static BOOL RShape(GLUquadricObj *q, ULONG kind, float a, float b, float c, LONG s1, LONG s2)
 {
-    int i, f = -1;
-
-    Forbid();
-    for (i = 0; i < KEEPQ; i++) {
-        if (s_keep_q[i] == q)
-            break;
-        if (s_keep_q[i] == NULL && f < 0)
-            f = i;
-    }
-    if (i == KEEPQ && f >= 0)
-        s_keep_q[f] = q;
-    Permit();
-}
-
-static BOOL RQuad(GLUquadricObj *q, ULONG kind, float a, float b, float c, LONG s1, LONG s2)
-{
-    ULONG v[7];
+    ULONG v[10];
+    GLenum st[4];
     GLcontext x = Sh_TaskContext();
     struct ShellDL *dl;
+    ULONG i;
 
-    if (q == NULL)
-        return FALSE;
-    if (x != NULL && (dl = State(x, 0)) != NULL && dl->compiling != 0)
-        KeepQuadric(q);
+    if (x == NULL || (dl = State(x, 0)) == NULL || dl->compiling == 0)
+        return x != NULL;           /* not making a list: just run it */
+    if (kind <= Q_DISK)
+    {
+        if (q == NULL)
+            return TRUE;            /* not recorded; run now, it reports GL_INVALID_VALUE */
+        if (dl->rq == NULL && (dl->rq = LIB.GLUNewQuadric()) == NULL)
+        {
+            dl->full = 1;           /* nothing to replay it through: not recorded */
+            return dl->mode == GL_COMPILE_AND_EXECUTE;
+        }
+        mglv3d_QuadricGet(q, st);
+    }
+    else
+        st[0] = st[1] = st[2] = st[3] = 0;
     v[0] = kind;
-    v[1] = (ULONG) q;
-    v[2] = UF(a);
-    v[3] = UF(b);
-    v[4] = UF(c);
-    v[5] = (ULONG) s1;
-    v[6] = (ULONG) s2;
-    return Rec(Sh_TaskContext(), S_QUAD, NULL, 7, v);
+    for (i = 0; i < 4; i++)
+        v[1 + i] = st[i];
+    v[5] = UF(a);
+    v[6] = UF(b);
+    v[7] = UF(c);
+    v[8] = (ULONG) s1;
+    v[9] = (ULONG) s2;
+    return Rec(x, S_QUAD, NULL, 10, v);
 }
 
 static void Rec_GLUSphere(GLUquadricObj *q, GLdouble r, GLint sl, GLint st)
 {
-    if (RQuad(q, Q_SPHERE, (float) r, 0.0f, 0.0f, sl, st))
+    if (RShape(q, Q_SPHERE, (float) r, 0.0f, 0.0f, sl, st))
         EXE.GLUSphere(q, r, sl, st);
 }
 
 static void Rec_GLUCylinder(GLUquadricObj *q, GLdouble b, GLdouble t, GLdouble h, GLint sl, GLint st)
 {
-    if (RQuad(q, Q_CYLINDER, (float) b, (float) t, (float) h, sl, st))
+    if (RShape(q, Q_CYLINDER, (float) b, (float) t, (float) h, sl, st))
         EXE.GLUCylinder(q, b, t, h, sl, st);
 }
 
 static void Rec_GLUDisk(GLUquadricObj *q, GLdouble in, GLdouble out, GLint sl, GLint lo)
 {
-    if (RQuad(q, Q_DISK, (float) in, (float) out, 0.0f, sl, lo))
+    if (RShape(q, Q_DISK, (float) in, (float) out, 0.0f, sl, lo))
         EXE.GLUDisk(q, in, out, sl, lo);
-}
-
-static BOOL RSolid(ULONG kind, float a, float b, LONG s1, LONG s2)
-{
-    ULONG v[7];
-
-    v[0] = kind;
-    v[1] = 0;
-    v[2] = UF(a);
-    v[3] = UF(b);
-    v[4] = 0;
-    v[5] = (ULONG) s1;
-    v[6] = (ULONG) s2;
-    return Rec(Sh_TaskContext(), S_QUAD, NULL, 7, v);
 }
 
 static void Rec_GLUTSolidCube(GLdouble sz)
 {
-    if (RSolid(Q_CUBE, (float) sz, 0.0f, 0, 0))
+    if (RShape(NULL, Q_CUBE, (float) sz, 0.0f, 0.0f, 0, 0))
         EXE.GLUTSolidCube(sz);
 }
 
 static void Rec_GLUTSolidSphere(GLdouble r, GLint sl, GLint st)
 {
-    if (RSolid(Q_SSPHERE, (float) r, 0.0f, sl, st))
+    if (RShape(NULL, Q_SSPHERE, (float) r, 0.0f, 0.0f, sl, st))
         EXE.GLUTSolidSphere(r, sl, st);
 }
 
 static void Rec_GLUTSolidCone(GLdouble b, GLdouble h, GLint sl, GLint st)
 {
-    if (RSolid(Q_CONE, (float) b, (float) h, sl, st))
+    if (RShape(NULL, Q_CONE, (float) b, (float) h, 0.0f, sl, st))
         EXE.GLUTSolidCone(b, h, sl, st);
 }
 
 static void Rec_GLUTSolidTorus(GLdouble in, GLdouble out, GLint sides, GLint rings)
 {
-    if (RSolid(Q_TORUS, (float) in, (float) out, sides, rings))
+    if (RShape(NULL, Q_TORUS, (float) in, (float) out, 0.0f, sides, rings))
         EXE.GLUTSolidTorus(in, out, sides, rings);
 }
 
 static void Rec_GLUTSolidDodecahedron(void)
 {
-    if (RSolid(Q_DODECA, 0.0f, 0.0f, 0, 0))
+    if (RShape(NULL, Q_DODECA, 0.0f, 0.0f, 0.0f, 0, 0))
         EXE.GLUTSolidDodecahedron();
 }
 
-/* glArrayElement inside a list's glBegin/glEnd: recorded, and replayed as
- * the backend's call inside the replayed block -- so the arrays are read when
- * the list is called, not when it was made. */
+/* gluPerspective and gluLookAt: the backend's multiply the matrix directly
+ * (glu.c's glFrustum/glMultMatrixf), past this table, so they are recorded as
+ * themselves and replayed on the running context. */
+static void Rec_GLUPerspective(GLfloat fovy, GLfloat aspect, GLfloat zn, GLfloat zf)
+{
+    ULONG v[4];
+
+    v[0] = UF(fovy);
+    v[1] = UF(aspect);
+    v[2] = UF(zn);
+    v[3] = UF(zf);
+    if (Rec(Sh_TaskContext(), S_G4, FN(GLUPerspective), 4, v))
+        EXE.GLUPerspective(fovy, aspect, zn, zf);
+}
+
+static void Rec_GLULookAt(GLfloat ex, GLfloat ey, GLfloat ez, GLfloat cx, GLfloat cy, GLfloat cz,
+                          GLfloat ux, GLfloat uy, GLfloat uz)
+{
+    ULONG v[9];
+
+    v[0] = UF(ex); v[1] = UF(ey); v[2] = UF(ez);
+    v[3] = UF(cx); v[4] = UF(cy); v[5] = UF(cz);
+    v[6] = UF(ux); v[7] = UF(uy); v[8] = UF(uz);
+    if (Rec(Sh_TaskContext(), S_G9, FN(GLULookAt), 9, v))
+        EXE.GLULookAt(ex, ey, ez, cx, cy, cz, ux, uy, uz);
+}
+
+/* glArrayElement inside a list: GL 1.1 reads the arrays when the list is
+ * made, so the values element i gives now are recorded as the calls they
+ * amount to (texture coordinates, colour, normal, then the vertex, GL's
+ * order), read as the backend's own gather reads them
+ * (mglv3d_ElementValues). A block of them is plain then, and replays as a
+ * batch. Under GL_COMPILE_AND_EXECUTE the element runs now as well. */
 static void Rec_GLArrayElement(GLcontext x, GLint i)
 {
-    if (R1(x, S_U, FN(GLArrayElement), (ULONG) i))
+    struct ShellDL *dl;
+    GLfloat v[15];
+    GLuint has;
+
+    if (x != NULL && (dl = State(x, 0)) != NULL && dl->compiling != 0)
+    {
+        has = mglv3d_ElementValues(x, i, v);
+        if (has & MGLV3D_DL_TEX0)
+            R2(x, S_FF, FN(GLTexCoord2f), UF(v[11]), UF(v[12]));
+        if (has & MGLV3D_DL_TEX1)
+            R3(x, S_UFF, FN(GLMultiTexCoord2fARB), GL_TEXTURE1_ARB, UF(v[13]), UF(v[14]));
+        if (has & MGLV3D_DL_COLOR)
+            R4(x, S_FFFF, FN(GLColor4f), UF(v[4]), UF(v[5]), UF(v[6]), UF(v[7]));
+        if (has & MGLV3D_DL_NORMAL)
+            R3(x, S_FFF, FN(GLNormal3f), UF(v[8]), UF(v[9]), UF(v[10]));
+        if (has & DL_EL_VERTEX)
+            R4(x, S_FFFF, FN(GLVertex4f), UF(v[0]), UF(v[1]), UF(v[2]), UF(v[3]));
+        if (dl->mode != GL_COMPILE_AND_EXECUTE)
+            return;
+    }
+    if (x != NULL)
         EXE.GLArrayElement(x, i);
 }
 
@@ -697,7 +751,7 @@ static const struct
     SW(GLMultMatrixd), SW(GLClearDepth), SW(GLDepthRange), SW(GLFrustum), SW(GLOrtho),
     SW(GLRotatefEXT), SW(GLRotatefEXTs), SW(GLCallList), SW(GLUSphere), SW(GLUCylinder), SW(GLUDisk),
     SW(GLArrayElement), SW(GLUTSolidCube), SW(GLUTSolidSphere), SW(GLUTSolidCone), SW(GLUTSolidTorus),
-    SW(GLUTSolidDodecahedron)
+    SW(GLUTSolidDodecahedron), SW(GLUPerspective), SW(GLULookAt)
 #undef SW
 };
 
@@ -739,6 +793,7 @@ static void Exec(GLcontext x, struct ShellDL *dl, const ULONG *p)
     ULONG n = p[0] & 0xffff;
     GLfloat v[16];
     union DBits d[6];
+    GLenum st[4];
     ULONG i;
 
     switch (p[0] >> 16)
@@ -793,24 +848,36 @@ static void Exec(GLcontext x, struct ShellDL *dl, const ULONG *p)
         case S_FFU:  ((FnFFU) fn)(x, FU(a[0]), FU(a[1]), (GLint) a[2]); break;
         case S_CALL: Run(x, dl, a[0]); break;
         case S_QUAD:
+            if (a[0] <= Q_DISK)
+            {
+                if (dl == NULL || dl->rq == NULL)
+                    break;          /* (cannot happen: recorded only with one) */
+                for (i = 0; i < 4; i++)
+                    st[i] = a[1 + i];
+                mglv3d_QuadricSet(dl->rq, st);
+            }
             if (a[0] == Q_SPHERE)
-                LIB.GLUSphere((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLint) a[5], (GLint) a[6]);
+                LIB.GLUSphere(dl->rq, (GLdouble) FU(a[5]), (GLint) a[8], (GLint) a[9]);
             else if (a[0] == Q_CYLINDER)
-                LIB.GLUCylinder((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLdouble) FU(a[3]),
-                                (GLdouble) FU(a[4]), (GLint) a[5], (GLint) a[6]);
+                LIB.GLUCylinder(dl->rq, (GLdouble) FU(a[5]), (GLdouble) FU(a[6]), (GLdouble) FU(a[7]),
+                                (GLint) a[8], (GLint) a[9]);
             else if (a[0] == Q_DISK)
-                LIB.GLUDisk((GLUquadricObj *) a[1], (GLdouble) FU(a[2]), (GLdouble) FU(a[3]),
-                            (GLint) a[5], (GLint) a[6]);
+                LIB.GLUDisk(dl->rq, (GLdouble) FU(a[5]), (GLdouble) FU(a[6]), (GLint) a[8], (GLint) a[9]);
             else if (a[0] == Q_CUBE)
-                LIB.GLUTSolidCube((GLdouble) FU(a[2]));
+                LIB.GLUTSolidCube((GLdouble) FU(a[5]));
             else if (a[0] == Q_SSPHERE)
-                LIB.GLUTSolidSphere((GLdouble) FU(a[2]), (GLint) a[5], (GLint) a[6]);
+                LIB.GLUTSolidSphere((GLdouble) FU(a[5]), (GLint) a[8], (GLint) a[9]);
             else if (a[0] == Q_CONE)
-                LIB.GLUTSolidCone((GLdouble) FU(a[2]), (GLdouble) FU(a[3]), (GLint) a[5], (GLint) a[6]);
+                LIB.GLUTSolidCone((GLdouble) FU(a[5]), (GLdouble) FU(a[6]), (GLint) a[8], (GLint) a[9]);
             else if (a[0] == Q_TORUS)
-                LIB.GLUTSolidTorus((GLdouble) FU(a[2]), (GLdouble) FU(a[3]), (GLint) a[5], (GLint) a[6]);
+                LIB.GLUTSolidTorus((GLdouble) FU(a[5]), (GLdouble) FU(a[6]), (GLint) a[8], (GLint) a[9]);
             else
                 LIB.GLUTSolidDodecahedron();
+            break;
+        case S_G4:   ((FnG4) fn)(FU(a[0]), FU(a[1]), FU(a[2]), FU(a[3])); break;
+        case S_G9:
+            ((FnG9) fn)(FU(a[0]), FU(a[1]), FU(a[2]), FU(a[3]), FU(a[4]), FU(a[5]), FU(a[6]), FU(a[7]),
+                        FU(a[8]));
             break;
         case S_BATCH:
             /* What the block's calls leave current, set FIRST: the draw reads
@@ -843,8 +910,8 @@ static void Run(GLcontext x, struct ShellDL *dl, ULONG name)
     if (name == 0 || name >= dl->nlist || !dl->list[name].used || dl->depth >= DL_NESTING)
         return;
     dl->depth++;
-    /* by offset: a list replayed while it is being made (glCallList of
-     * itself under GL_COMPILE_AND_EXECUTE) may grow, and move */
+    /* by offset (a list is never changed while it replays: the one being
+     * made is apart, and no recorded call makes or deletes one) */
     for (at = 0; at < dl->list[name].n; at += n)
     {
         n = dl->list[name].op[at] & 0xffff;
@@ -1087,8 +1154,8 @@ GLuint Shell_GLGenLists(GLcontext context, GLsizei range)
             DL_ERROR(context, GL_OUT_OF_MEMORY);
             return 0;
         }
-        for (i = 0; i < (ULONG) range && !dl->list[first + i].used; i++)
-            ;
+        for (i = 0; i < (ULONG) range && !dl->list[first + i].used && first + i != dl->compiling; i++)
+            ;                       /* (a new name being made is not handed out) */
         if (i == (ULONG) range)
             break;
     }
@@ -1117,8 +1184,8 @@ void Shell_GLDeleteLists(GLcontext context, GLuint list, GLsizei range)
         n = list + i;
         if (n >= dl->nlist)
             break;                  /* past the table no name is a list ((1, 0x7FFFFFFF) went round 2^31 times) */
-        if (n == 0 || !dl->list[n].used || n == dl->compiling)
-            continue;               /* the list being made: kept until glEndList */
+        if (n == 0 || !dl->list[n].used)
+            continue;               /* (the old list of a name being made goes; the new one comes at glEndList) */
         Empty(&dl->list[n], context);
         dl->list[n].used = 0;
     }
@@ -1169,9 +1236,8 @@ void Shell_GLNewList(GLcontext context, GLuint list, GLenum mode)
         DL_ERROR(context, GL_OUT_OF_MEMORY);
         return;
     }
-    Empty(&dl->list[list], context);   /* a name made again is replaced */
-    dl->list[list].used = 1;
-    dl->compiling = list;
+    Empty(&dl->pend, NULL);     /* (empty: every end of a list being made takes it) */
+    dl->compiling = list;       /* list[list] keeps an old list until glEndList replaces it */
     dl->mode = mode;
     dl->full = 0;
     dl->table = t;
@@ -1181,6 +1247,9 @@ void Shell_GLNewList(GLcontext context, GLuint list, GLenum mode)
 void Shell_GLEndList(GLcontext context)
 {
     struct ShellDL *dl;
+    MGLDispatchTable *t;
+    struct DList made;
+    ULONG name, full;
 
     if (context == NULL)
         return;
@@ -1189,28 +1258,39 @@ void Shell_GLEndList(GLcontext context)
         DL_ERROR(context, GL_INVALID_OPERATION);
         return;
     }
+    /* The list made, taken out: from here no recorder writes it */
+    t = dl->table;
+    name = dl->compiling;
+    full = dl->full;
+    made = dl->pend;
+    dl->pend.op = NULL;
+    dl->pend.n = dl->pend.cap = 0;
+    dl->table = NULL;               /* first: a table rewrite meanwhile must not put them back */
+    dl->compiling = 0;
+    if (t != NULL && !OtherCompiles(t))
+        Swap(t, FALSE);
+    /* Its plain blocks as backend batches, on the RUNNING context: under the
+     * lock, as a wrapped call. With one context glEndList came in direct, and
+     * a program making a second context switches the backend away once this
+     * task's direct call is over (BeforeMake) -- a switch in the middle of
+     * Compile left the private list "being made" and every later glEnd of
+     * this context captured into it. Sh_Enter tells BeforeMake the direct
+     * call is over, waits for the new context, and makes this one run again.
+     * Sh_Enter may wait: the context's lists are looked up again after it,
+     * and a context deleted meanwhile is not touched (nor is its error). */
+    if (Sh_Enter(context) && (dl = State(context, 0)) != NULL && name < dl->nlist)
     {
-        MGLDispatchTable *t = dl->table;
-        ULONG name = dl->compiling;
-
-        dl->table = NULL;           /* first: a table rewrite meanwhile must not put them back */
-        dl->compiling = 0;
-        if (!OtherCompiles(t))
-            Swap(t, FALSE);
-        /* Its plain blocks as backend batches, on the RUNNING context: under
-         * the lock, as a wrapped call. With one context glEndList came in
-         * direct, and a program making a second context switches the backend
-         * away once this task's direct call is over (BeforeMake) -- a switch
-         * in the middle of Compile left the private list "being made" and
-         * every later glEnd of this context captured into it. Sh_Enter tells
-         * BeforeMake the direct call is over, waits for the new context, and
-         * makes this one run again. */
-        if (Sh_Enter(context))
-            Compile(context, &dl->list[name]);
-        Sh_Leave();
+        Compile(context, &made);
+        Empty(&dl->list[name], context);    /* the old list of the name, if any */
+        dl->list[name] = made;
+        dl->list[name].used = 1;
+        made.op = NULL;
+        if (full)
+            DL_ERROR(context, GL_OUT_OF_MEMORY);   /* calls were lost */
     }
-    if (dl->full)
-        DL_ERROR(context, GL_OUT_OF_MEMORY);   /* calls were lost */
+    Sh_Leave();
+    if (made.op != NULL)
+        FreeVec(made.op);           /* the context went while glEndList waited (no batch was made) */
 }
 
 void Shell_GLCallList(GLcontext context, GLuint list)
@@ -1231,9 +1311,10 @@ void ShDL_TableReset(MGLDispatchTable *t)
 }
 
 /* minigl_library.c: a task's table is handed back at its last close -- a list
- * being made through it is abandoned (its calls so far stay in the list) and
- * the table gets its own entries back, so the next opener of that table does
- * not find recorders in it. Under Forbid: plain stores. */
+ * being made through it is abandoned (its calls so far are dropped, an old
+ * list of the name stays) and the table gets its own entries back, so the
+ * next opener of that table does not find recorders in it. Under Forbid:
+ * stores, and FreeVec. */
 void ShDL_TableGone(MGLDispatchTable *t)
 {
     int i;
@@ -1244,6 +1325,7 @@ void ShDL_TableGone(MGLDispatchTable *t)
             && dl_state[i]->table == t) {
             dl_state[i]->table = NULL;
             dl_state[i]->compiling = 0;
+            Empty(&dl_state[i]->pend, NULL);    /* the old list of the name stays */
             had = TRUE;
         }
     if (had)
@@ -1252,7 +1334,8 @@ void ShDL_TableGone(MGLDispatchTable *t)
 
 /* minigl_library.c forgot context x (its task's last close): a list it was
  * making is abandoned, and the table it made it through gets its own entries
- * back unless another list is being made there. Under Forbid: stores only. */
+ * back unless another list is being made there. Under Forbid: stores, and
+ * FreeVec. */
 void ShDL_Abandon(GLcontext x)
 {
     struct ShellDL *dl = (x != NULL) ? State(x, 0) : NULL;
@@ -1263,6 +1346,7 @@ void ShDL_Abandon(GLcontext x)
     t = dl->table;
     dl->table = NULL;
     dl->compiling = 0;
+    Empty(&dl->pend, NULL);         /* the old list of the name stays */
     if (t != NULL && !OtherCompiles(t))
         Swap(t, FALSE);
 }
@@ -1327,7 +1411,9 @@ void Shell_GLGetDoublev(GLcontext context, GLenum pname, GLdouble *params)
 }
 
 /* The context goes (Shell_MGLDeleteContext, a task's last close): its lists,
- * and the task's table back if a list was being made. */
+ * the one being made, and the task's table back if a list was being made;
+ * the quadric its lists replay through. Under Forbid from LibClose: FreeVec
+ * and free() only (malloc is AllocMem, runtime_shim.c). */
 void ShDL_Free(GLcontext x)
 {
     struct ShellDL *dl;
@@ -1346,8 +1432,11 @@ void ShDL_Free(GLcontext x)
         Swap(dl->table, FALSE);
     for (i = 0; i < dl->nlist; i++)
         Empty(&dl->list[i], NULL);
+    Empty(&dl->pend, NULL);
     if (dl->list != NULL)
         FreeVec(dl->list);
+    if (dl->rq != NULL)
+        LIB.GLUDeleteQuadric(dl->rq);
     FreeVec(dl);
 }
 
@@ -1361,22 +1450,4 @@ void ShDL_FreeAll(void)
     for (k = 0; k < SHDL_MAX; k++)
         if (dl_ctx[k] != (GLcontext)0)
             ShDL_Free(dl_ctx[k]);
-}
-
-/* gluDeleteQuadric: not while a list holds the quadric (it is replayed by
- * pointer); it then leaks, a few bytes, instead of being read after free. */
-extern void GLUDeleteQuadric(GLUquadricObj *q);   /* the backend's (glu.c) */
-
-void Shell_GLUDeleteQuadric(GLUquadricObj *q)
-{
-    int i;
-    BOOL kept = FALSE;
-
-    Forbid();
-    for (i = 0; i < KEEPQ; i++)
-        if (q != NULL && s_keep_q[i] == q)
-            kept = TRUE;
-    Permit();
-    if (!kept)
-        GLUDeleteQuadric(q);
 }

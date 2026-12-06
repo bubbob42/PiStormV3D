@@ -40,9 +40,6 @@ extern void Shell_GLGetFloatv(GLcontext context, GLenum pname, GLfloat *params);
 extern void Shell_GLGetBooleanv(GLcontext context, GLenum pname, GLboolean *params);
 extern void Shell_GLGetDoublev(GLcontext context, GLenum pname, GLdouble *params);
 
-/* A quadric a display list still holds is not freed (dlist_shell.c). */
-extern void Shell_GLUDeleteQuadric(GLUquadricObj *q);
-
 const MGLDispatchTable MiniGLDispatchTable = {
     MINIGL_DISPATCH_ABI_VERSION,
     (ULONG)sizeof(MGLDispatchTable),
@@ -236,7 +233,7 @@ const MGLDispatchTable MiniGLDispatchTable = {
     GLUBuild2DMipmaps,
     GLUErrorString,
     GLUNewQuadric,
-    Shell_GLUDeleteQuadric,
+    GLUDeleteQuadric,
     GLUQuadricNormals,
     GLUQuadricTexture,
     GLUQuadricDrawStyle,

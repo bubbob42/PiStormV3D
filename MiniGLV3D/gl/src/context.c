@@ -3753,7 +3753,7 @@ static v3d_wait_result gl_FramePresentFBO(GLcontext context)
 
 	/* As gl_FramePresent: what is parked now is released at this job's wait,
 	 * and the bin generation moves on (V3DTexture.last_draw_frame). */
-	v3d_texture_parked_mark_submitted();
+	v3d_texture_parked_mark_submitted(&context->device);
 	g_mglv3d_frame_number++;
 
 	/* The job ends here, rendered or dropped. */
@@ -5482,8 +5482,8 @@ void MGLDeleteContext(GLcontext context)
 	vbo_FreeAll(context);
 	fbo_FreeAll(context);
 	{
-		extern void dl_FreeGpuAll(void);
-		dl_FreeGpuAll();
+		extern void dl_FreeGpuAll(GLcontext context);
+		dl_FreeGpuAll(context);
 	}
 
 	v3d_free(&context->device);

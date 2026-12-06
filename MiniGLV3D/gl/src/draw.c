@@ -1355,7 +1355,7 @@ static void gl_EmitCullBlendState(GLcontext context, GLboolean smooth, GLboolean
 		 * the enable plus the six BLEND_CFG fields (only meaningful when on). */
 		bsrc = (UBYTE)backend->blend_srcmode;
 		bdst = (UBYTE)backend->blend_dstmode;
-		if (context->Target565)
+		if (context->Target565 && !context->DrawFBO)   /* an object is RGBA8, with alpha */
 		{
 			bsrc = gl_BlendNoDstAlpha(bsrc, 1);
 			bdst = gl_BlendNoDstAlpha(bdst, 0);
@@ -2697,6 +2697,10 @@ typedef struct
 	UBYTE  idx_type;                /* v3d_INDEX_TYPE_* */
 	int    rejected;
 } d_vbo_draw;
+/* light.c: lighting the shader cannot do (several lights, attenuation, spot),
+ * which the CPU computes for gathered draws (MGL_CPULIT_DRAW): the direct
+ * draws from buffers and list copies decline such a draw. */
+extern int light_NeedsCpu(GLcontext context);
 static d_vbo_draw *s_vbo = NULL;
 
 static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count, UBYTE primType, GLboolean use_clip_space, int chunk_size, const mglv3d_indexed_draw *ix)
@@ -3289,6 +3293,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	{
 		if (use_clip_space || needs_real_w || ix != NULL || smooth_point || multitextured ||
 		    colormaterial || (!lit && smooth) || (lit && !smooth) || (textured && !s_vbo->tex) ||
+		    (lit && light_NeedsCpu(context)) ||
 		    (lit && !s_vbo->norm) || v_TexMatrixActive(context, &texmat))
 		{
 			s_vbo->rejected = 1;
@@ -6696,6 +6701,7 @@ void mglv3d_ContextSwitch(GLcontext from, GLcontext to)
 	s_lockpos.gen   = 0xFFFFFFFFUL;
 	s_tf_gen        = g_v3d_cl_generation;   /* "this pass, no primitive yet": */
 	s_tf_prim       = -1;                    /* the next draw re-emits the specs */
+	s_flat_fs       = 1;                     /* the other context may have left flags set */
 
 	if (from)
 		from->V3DFrameNumber = g_mglv3d_frame_number;

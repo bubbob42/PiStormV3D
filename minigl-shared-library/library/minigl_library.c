@@ -31,6 +31,10 @@
 #include "math_shim.h"
 #endif
 
+/* A last close is deleting the contexts left behind (PiStorm3D build); the
+ * close and expunge paths of every build test it. */
+static BOOL s_freeing = FALSE;
+
 #define LIBNAME "minigl.library"
 #define VERSION 31
 #define REVISION 0
@@ -187,7 +191,6 @@ static GLcontext rec_ctx[CONTEXTS];
 static struct Task *rec_owner[CONTEXTS];
 static BOOL rec_live[CONTEXTS];               /* FALSE: forgotten at its task's last close */
 static GLcontext s_left[CONTEXTS];            /* the last close's list for FreeLeft (TakeLeft) */
-static BOOL s_freeing = FALSE;                /* a last close is deleting what was left */
 static int s_ncontexts = 0;                   /* live contexts */
 static GLcontext s_glut_ctx = (GLcontext)0;   /* the GLUT context, while it lives */
 static MGLDispatchTable s_wrapped;            /* the wrappers; makers and delete the shell's own */
@@ -509,6 +512,23 @@ int Sh_EnterRecorded(GLcontext c)
 void Sh_Leave(void)
 {
     ReleaseSemaphore(&ctx_lock);
+}
+
+extern GLboolean MGLResizeContext(GLcontext context, GLsizei width, GLsizei height);
+
+/* The direct table's mglResizeContext (dispatch_table_pistorm3d.c): under the
+ * lock in direct mode too. It closes and opens the screen, which can take
+ * longer than the half second a second program's create waits for a direct
+ * call to end (minigl_library.c, BeforeMake); that create waits on the lock
+ * for this one. In the wrapped table W_MGLResizeContext takes the lock first
+ * (it nests). */
+GLboolean Shell_MGLResizeContext(GLcontext context, GLsizei width, GLsizei height)
+{
+    GLboolean r = (GLboolean)0;
+    if (Sh_Enter(context))
+        r = MGLResizeContext(context, width, height);
+    Sh_Leave();
+    return r;
 }
 
 /* mglv3d_LoopGuard: the lock around MGLMainLoop's own flushes; entering

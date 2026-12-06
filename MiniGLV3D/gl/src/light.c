@@ -1287,8 +1287,11 @@ int light_CpuBegin(GLcontext context)
 done:
 	context->CpuLitN        = n;
 	context->CpuLitBack     = two ? &context->CpuLitSave[n] : NULL;
+	/* The program's shade model stays: under GL_FLAT the unlit flat path
+	 * (draw.c, d_FlatDraw/d_FlatHw) gives each primitive its provoking
+	 * vertex's colour, which is its CPU-lit one here, as GL's flat lighting
+	 * says. Forcing GL_SMOOTH drew Gouraud where one light drew facets. */
 	context->CpuLitShade    = context->ShadeModel;
-	context->ShadeModel     = GL_SMOOTH;
 	context->Lighting_State = GL_FALSE;
 	return 1;
 }

@@ -1704,6 +1704,22 @@ static inline void d_PackCombinedWhite(FLOAT* t, FLOAT* t2, const MGLVertex* v)
 	swap_float32_into(&t2[1], 1.0f);
 }
 
+/* GL_REPLACE/GL_DECAL by the texture's base format (replace_kind in
+ * gl_EmitPrimitiveV3DEx): the primary colour the modulate multiplies by. */
+#define D_RK_WHITE  1   /* (1,1,1,1): the texel as it is */
+#define D_RK_RGB    2   /* (r,g,b,1): an ALPHA texture under GL_REPLACE keeps Cf */
+#define D_RK_A      3   /* (1,1,1,a): a texture without alpha keeps Af */
+
+static inline void d_PackCombinedReplace(FLOAT* t, FLOAT* t2, const MGLVertex* v, int kind)
+{
+	swap_float32_into(&t[0], v->v.u0);
+	swap_float32_into(&t[1], v->v.v0);
+	swap_float32_into(&t[2], (kind == D_RK_RGB) ? v->color.r : 1.0f);
+	swap_float32_into(&t[3], (kind == D_RK_RGB) ? v->color.g : 1.0f);
+	swap_float32_into(&t2[0], (kind == D_RK_RGB) ? v->color.b : 1.0f);
+	swap_float32_into(&t2[1], (kind == D_RK_A) ? v->color.a : 1.0f);
+}
+
 static inline void d_PackSmooth(FLOAT* t, const MGLVertex* v)
 {
 	swap_float32_into(&t[0], v->color.r);
@@ -2641,6 +2657,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	ULONG textureShaderStateAddress2 = 0, textureSamplerStateAddress2 = 0;
 	ULONG vex_code_offset, frag_code_offset;
 	GLboolean replace_white;
+	int replace_kind;
 	GLboolean env_add;
 	GLboolean env_blend;
 	GLboolean env_decal;
@@ -3201,6 +3218,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	 * and GL_BLEND as GL_MODULATE, saying so once per run, and GL_DECAL as
 	 * GL_REPLACE. */
 	replace_white = GL_FALSE;
+	replace_kind  = D_RK_WHITE;
 	env_add       = GL_FALSE;
 	env_blend     = GL_FALSE;
 	env_decal     = GL_FALSE;
@@ -3296,6 +3314,21 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 
 			default:
 				break;
+		}
+
+		/* GL 1.1 table 3.18 by base format (V3DTexture.no_alpha), for the
+		 * draws that took the white primary colour above: a texture without
+		 * alpha keeps the fragment's alpha (GL_REPLACE and GL_DECAL), an ALPHA
+		 * texture under GL_REPLACE keeps the fragment's colour. DECAL of an
+		 * ALPHA texture is undefined. Decided from the outcome, after the
+		 * switch, so a case of its own for GL_DECAL (the RGBA decal blend)
+		 * leaves it right. */
+		if (replace_white)
+		{
+			if (bound_tex->no_alpha == V3D_TEXBASE_NOALPHA)
+				replace_kind = D_RK_A;
+			else if (bound_tex->no_alpha == V3D_TEXBASE_ALPHA && e0 == GL_REPLACE)
+				replace_kind = D_RK_RGB;
 		}
 	}
 
@@ -3904,17 +3937,25 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		{
 			const MGLVertex* v = vb;
 
-			if (replace_white)
+			if (replace_white && replace_kind == D_RK_WHITE)
 				for (i = 0; i < count; i++, v++, t += 4, t2 += 2)
 					d_PackCombinedWhite(t, t2, v);
+			else if (replace_white)
+				for (i = 0; i < count; i++, v++, t += 4, t2 += 2)
+					d_PackCombinedReplace(t, t2, v, replace_kind);
 			else
 				for (i = 0; i < count; i++, v++, t += 4, t2 += 2)
 					d_PackCombined(t, t2, v);
 		}
-		else if (replace_white)
+		else if (replace_white && replace_kind == D_RK_WHITE)
 		{
 			for (i = 0; i < count; i++, t += 4, t2 += 2)
 				d_PackCombinedWhite(t, t2, &vb[indices[i]]);
+		}
+		else if (replace_white)
+		{
+			for (i = 0; i < count; i++, t += 4, t2 += 2)
+				d_PackCombinedReplace(t, t2, &vb[indices[i]], replace_kind);
 		}
 		else
 		{
@@ -4001,10 +4042,10 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 
 			if (replace_white)
 			{
-				swap_float32_into(&texbuf[i*4+2], 1.0f);
-				swap_float32_into(&texbuf[i*4+3], 1.0f);
-				swap_float32_into(&texbuf2[i*2+0], 1.0f);
-				swap_float32_into(&texbuf2[i*2+1], 1.0f);
+				swap_float32_into(&texbuf[i*4+2], (replace_kind == D_RK_RGB) ? v->color.r : 1.0f);
+				swap_float32_into(&texbuf[i*4+3], (replace_kind == D_RK_RGB) ? v->color.g : 1.0f);
+				swap_float32_into(&texbuf2[i*2+0], (replace_kind == D_RK_RGB) ? v->color.b : 1.0f);
+				swap_float32_into(&texbuf2[i*2+1], (replace_kind == D_RK_A) ? v->color.a : 1.0f);
 			}
 			else
 			{
@@ -4280,10 +4321,15 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 			 * Four constant words need no memo anyway. */
 			if (replace_white)
 			{
-				swap_float32_into(&ca[0], 1.0f);
-				swap_float32_into(&ca[1], 1.0f);
-				swap_float32_into(&ca[2], 1.0f);
-				swap_float32_into(&ca[3], 1.0f);
+				v3d_u32 fc = backend->fixed_color;
+
+				/* By base format (replace_kind): (r,g,b,1) keeps the
+				 * current colour under an ALPHA texture, (1,1,1,a) its alpha
+				 * under one without alpha. */
+				swap_float32_into(&ca[0], (replace_kind == D_RK_RGB) ? (float)( fc        & 0xFF) / 255.0f : 1.0f);
+				swap_float32_into(&ca[1], (replace_kind == D_RK_RGB) ? (float)((fc >>  8) & 0xFF) / 255.0f : 1.0f);
+				swap_float32_into(&ca[2], (replace_kind == D_RK_RGB) ? (float)((fc >> 16) & 0xFF) / 255.0f : 1.0f);
+				swap_float32_into(&ca[3], (replace_kind == D_RK_A)   ? (float)((fc >> 24) & 0xFF) / 255.0f : 1.0f);
 			}
 			/* The words are memoized on fixed_color and FPCR (s_colm). */
 			else if (d_ColorMemoCopy((ULONG*)ca, backend, sb->start, fpcr))

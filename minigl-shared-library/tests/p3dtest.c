@@ -59,6 +59,7 @@
  *   flatcolour R GL_FLAT draws in the current colour: white before any glColor, the
  *                current colour after a scissored glClear (first on the fresh context)
  *   subglu    R  a drawing subtask's gluDisk while the main task compiles a list
+ *   mtex      R  unlit multitexture: the vertex colour modulates, GL_GREATER alpha test
  *   longcall  R  with "lateopen" in a second P3DTest: a two-second list in direct
  *   lateopen  R  mode; the other program's first create waits for it to end
  *
@@ -1139,6 +1140,179 @@ static void AddCase(void)
     glAlphaFunc(GL_GREATER, 0.1f);
     glDisable(GL_ALPHA_TEST);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &t0);
+}
+
+/* An RGBA texture, white, alpha 0 in the left half and 255 in the right. */
+static GLuint HalfAlphaTex(void)
+{
+    static GLubyte texels[4 * 4 * 4];
+    GLuint t;
+    int x, y;
+
+    for (y = 0; y < 4; y++)
+        for (x = 0; x < 4; x++)
+        {
+            GLubyte *p = &texels[(y * 4 + x) * 4];
+
+            p[0] = p[1] = p[2] = 255;
+            p[3] = (x < 2) ? 0 : 255;
+        }
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    Nearest();
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    return t;
+}
+
+/* Both units textured, GL_MODULATE; a quad whose left vertices take cl and
+ * right vertices cr (NULL: the current colour). */
+static void MtexColQuad(const GLfloat *cl, const GLfloat *cr)
+{
+    glBegin(GL_QUADS);
+    if (cl) glColor4f(cl[0], cl[1], cl[2], cl[3]);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 0.0f, 0.0f); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 0.0f, 0.0f);
+    glVertex3f(0.0f, 0.0f, 0.0f);
+    if (cl) glColor4f(cl[0], cl[1], cl[2], cl[3]);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 0.0f, 1.0f); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 0.0f, 1.0f);
+    glVertex3f(0.0f, 128.0f, 0.0f);
+    if (cr) glColor4f(cr[0], cr[1], cr[2], cr[3]);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 1.0f, 1.0f); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 1.0f, 1.0f);
+    glVertex3f(128.0f, 128.0f, 0.0f);
+    if (cr) glColor4f(cr[0], cr[1], cr[2], cr[3]);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 1.0f, 0.0f); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 1.0f, 0.0f);
+    glVertex3f(128.0f, 0.0f, 0.0f);
+    glEnd();
+}
+
+/* Unlit multitexture takes the vertex colour (GL: unit 0 modulates the
+ * primary colour), and the alpha test applies to it (GL_GREATER). */
+static void MtexColCase(void)
+{
+    static const GLfloat red[4]  = { 1.0f, 0.0f, 0.0f, 1.0f };
+    static const GLfloat blue[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    static const GLfloat half[4] = { 1.0f, 1.0f, 1.0f, 0.5f };
+    GLuint t0, t1;
+
+    Reset();
+    glShadeModel(GL_SMOOTH);
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    t0 = GrayTex(255);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glActiveTextureARB(GL_TEXTURE1_ARB);
+    t1 = GrayTex(255);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    glColor4f(1.0f, 0.0f, 0.0f, 1.0f);
+    Begin();
+    MtexColQuad(NULL, NULL);
+    Show();
+    Want("mtex: white x white, glColor red: red", 64, 64, 1.0f, 0.0f, 0.0f);
+
+    Begin();
+    MtexColQuad(red, blue);
+    Show();
+    Want("mtex: red left, blue right: the middle purple", 64, 64, 0.5f, 0.0f, 0.5f);
+
+    /* white colours: the colourless shader, 0.5 x 0.5 */
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    glDeleteTextures(1, &t0);
+    t0 = GrayTex(128);
+    glActiveTextureARB(GL_TEXTURE1_ARB);
+    glDeleteTextures(1, &t1);
+    t1 = GrayTex(128);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    Begin();
+    MtexColQuad(NULL, NULL);
+    Show();
+    Want("mtex: 0.5 x 0.5, white: 0.25", 64, 64, 0.25f, 0.25f, 0.25f);
+    glColor4f(0.5f, 0.5f, 0.5f, 1.0f);
+    Begin();
+    MtexColQuad(NULL, NULL);
+    Show();
+    Want("mtex: 0.5 x 0.5, colour 0.5: 0.125", 64, 64, 0.125f, 0.125f, 0.125f);
+
+    /* the alpha test: unit 0 clear on the left, opaque on the right */
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    glDeleteTextures(1, &t0);
+    t0 = HalfAlphaTex();
+    glActiveTextureARB(GL_TEXTURE1_ARB);
+    glDeleteTextures(1, &t1);
+    t1 = GrayTex(255);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    Begin();
+    MtexColQuad(NULL, NULL);
+    Show();
+    Want("mtex: GL_GREATER 0.5, clear texels discarded", 16, 64, 0.0f, 0.0f, 0.0f);
+    Want("mtex: GL_GREATER 0.5, opaque texels drawn", 112, 64, 1.0f, 1.0f, 1.0f);
+    /* DevilutionX's blended pass: vertex alpha 0.5, GL_GREATER 0.25, blended */
+    glAlphaFunc(GL_GREATER, 0.25f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    Begin();
+    MtexColQuad(half, half);
+    Show();
+    Want("mtex: alpha 1 x 0.5 > 0.25, blended over black: 0.5", 112, 64, 0.5f, 0.5f, 0.5f);
+    Want("mtex: alpha 0 x 0.5, discarded", 16, 64, 0.0f, 0.0f, 0.0f);
+    glAlphaFunc(GL_GREATER, 0.75f);
+    Begin();
+    MtexColQuad(half, half);
+    Show();
+    Want("mtex: alpha 0.5 not > 0.75: discarded", 112, 64, 0.0f, 0.0f, 0.0f);
+    glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.1f);
+    WantInt("mtex: GL error", (LONG) glGetError(), 0);
+
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &t1);
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &t0);
+}
+
+/* Diagnostic: white textures on both units, a constant or per-vertex colour,
+ * the pixel at four x positions printed (NOTE lines). */
+static void MtexDbgCase(void)
+{
+    static const GLfloat cols[4][4] = {
+        { 0.2f, 0.4f, 0.6f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f },
+        { 0.0f, 1.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f, 1.0f } };
+    static const LONG xs[4] = { 16, 48, 80, 112 };
+    GLuint t0, t1;
+    LONG got[3];
+    int c, k;
+
+    Reset();
+    glShadeModel(GL_SMOOTH);
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    t0 = GrayTex(255);
+    glEnable(GL_TEXTURE_2D);
+    glActiveTextureARB(GL_TEXTURE1_ARB);
+    t1 = GrayTex(255);
+    glEnable(GL_TEXTURE_2D);
+    for (c = 0; c < 4; c++)
+    {
+        glColor4f(cols[c][0], cols[c][1], cols[c][2], cols[c][3]);
+        Begin();
+        MtexColQuad(NULL, NULL);
+        Show();
+        for (k = 0; k < 4; k++)
+        {
+            PixelIs(&rp, xs[k], 64, 0.0f, 0.0f, 0.0f, got);
+            Printf("NOTE mtexdbg colour %ld x=%3ld: %3ld %3ld %3ld\n", (LONG) c, xs[k], got[0], got[1], got[2]);
+        }
+    }
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &t1);
+    glActiveTextureARB(GL_TEXTURE0_ARB);
     glDisable(GL_TEXTURE_2D);
     glDeleteTextures(1, &t0);
 }
@@ -4910,6 +5084,10 @@ int main(void)
         MinFilterCase();
     if (Selected("texbase", FALSE))
         TexBaseCase();
+    if (Selected("mtex", FALSE))
+        MtexColCase();
+    if (Selected("mtexdbg", FALSE))
+        MtexDbgCase();
     if (Selected("flatlit", FALSE))
         FlatLitCase();
     if (Selected("flatpl", FALSE))

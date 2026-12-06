@@ -1351,13 +1351,19 @@ void Shell_GLEndList(GLcontext context)
         FreeVec(made.op);           /* the context went while glEndList waited (no batch was made) */
 }
 
+/* Under the lock in direct mode too (in the wrapped one the wrapper's lock is
+ * taken again: it nests). A list can run long, and a second program's create
+ * waits only half a second for a direct call to end (BeforeMake); it waits on
+ * the lock for this one. */
 void Shell_GLCallList(GLcontext context, GLuint list)
 {
     struct ShellDL *dl;
 
-    if (context == NULL || (dl = State(context, 0)) == NULL)
-        return;                     /* no lists at all: an undefined name, ignored */
-    Run(context, dl, list);
+    if (context == NULL)
+        return;
+    if (Sh_Enter(context) && (dl = State(context, 0)) != NULL)
+        Run(context, dl, list);     /* no lists at all: an undefined name, ignored */
+    Sh_Leave();
 }
 
 /* minigl_library.c rewrote a task's table (one context became two, or two

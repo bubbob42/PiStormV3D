@@ -27,6 +27,7 @@ extern int Shell_GLUTCreateWindow(const char *title);
 extern int Shell_GLUTEnterGameMode(void);
 extern void Shell_GLUTLeaveGameMode(void);
 extern void Shell_GLUTMainLoop(void);
+extern GLboolean Shell_MGLResizeContext(GLcontext context, GLsizei width, GLsizei height);   /* under the lock (dispatch_wrappers.c) */
 
 /* Display lists recorded as calls, and glGet's list names (dlist_shell.c). */
 extern GLuint Shell_GLGenLists(GLcontext context, GLsizei range);
@@ -154,7 +155,7 @@ const MGLDispatchTable MiniGLDispatchTable = {
     MGLMouseFunc,
     MGLPrintMatrix,
     MGLPrintMatrixStack,
-    MGLResizeContext,
+    Shell_MGLResizeContext,
     MGLSetPointer,
     MGLSetState,
     MGLSetZOffset,

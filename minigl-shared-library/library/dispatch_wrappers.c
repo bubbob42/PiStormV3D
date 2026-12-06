@@ -14,6 +14,7 @@ extern int Sh_EnterGlut(void);
 extern int Sh_IsLive(GLcontext context);
 extern int Sh_EnterRecorded(GLcontext context);
 extern void Sh_Leave(void);
+extern GLboolean MGLResizeContext(GLcontext context, GLsizei width, GLsizei height);
 
 static void W_GLActiveTextureARB(GLcontext context, GLenum unit)
 {
@@ -786,6 +787,21 @@ static void W_MGLPrintMatrixStack(GLcontext context, int mode)
     if (Sh_Enter(context))
         MiniGLDispatchTable.MGLPrintMatrixStack(context, mode);
     Sh_Leave();
+}
+
+/* The direct table's mglResizeContext (dispatch_table_pistorm3d.c): under the
+ * lock in direct mode too. It closes and opens the screen, which can take
+ * longer than the half second a second program's create waits for a direct
+ * call to end (minigl_library.c, BeforeMake); that create waits on the lock
+ * for this one. In the wrapped table W_MGLResizeContext takes the lock first
+ * (it nests). */
+GLboolean Shell_MGLResizeContext(GLcontext context, GLsizei width, GLsizei height)
+{
+    GLboolean r = (GLboolean)0;
+    if (Sh_Enter(context))
+        r = MGLResizeContext(context, width, height);
+    Sh_Leave();
+    return r;
 }
 
 static GLboolean W_MGLResizeContext(GLcontext context, GLsizei width, GLsizei height)

@@ -173,7 +173,8 @@ extern const MGLDispatchTable MiniGLDispatchTable;
  * Before a second context is made the maker waits until the first context's
  * task has come through a wrapper -- half a second at most, since a program
  * making no GL call is in none; a direct call still running after that would
- * overlap.
+ * overlap. The two that can run long, glCallList and mglResizeContext, take
+ * the lock in direct mode too, and the maker waits for them on it.
  */
 static struct SignalSemaphore ctx_lock;       /* the library lock */
 

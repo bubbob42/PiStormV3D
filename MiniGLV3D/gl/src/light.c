@@ -745,29 +745,23 @@ static int light_HasSpecular(GLcontext context)
 	return 0;
 }
 
-/* Does this draw need lighting the shader does not do? GL_LIGHTING is on. */
+/* Does this draw need lighting the shaders do not do? GL_LIGHTING is on.
+ *
+ * The multi-light shaders (draw.c, d_LitTier: 2, 4 or 8 lights) light point
+ * and directional lights with attenuation, so several lights, or one with
+ * attenuation, stay on the GPU -- for the shapes they exist for (not colour
+ * material, not multitexture; a real-w draw is not seen here and would fall
+ * to the one-light shader: EXPERIMENT ONLY) and without a spot light or a
+ * local viewer. GL_NORMALIZE off under a non-orthogonal modelview stays on
+ * the CPU for any light count: every lit shader normalises. */
 int light_NeedsCpu(GLcontext context)
 {
 	GLuint m = context->LightMask & 0xFF;
 	const MGLLight *L;
-	int i;
+	int i, multi;
 
 	if (m == 0)
 		return 0;               /* LitBase alone: the shader's answer is exact */
-	if (m & (m - 1))
-		return 1;               /* two lights or more */
-	if (context->LightModelLocalViewer && light_HasSpecular(context))
-		return 1;               /* the shader's viewer is at infinity (it only moves specular) */
-
-	for (i = 0; !(m & (1U << i)); i++)
-		;
-	L = &context->Light[i];
-	if (L->SpotCutoff != 180.0f)
-		return 1;
-	if (L->Position[3] != 0.0f
-	    && (L->ConstantAttenuation != 1.0f || L->LinearAttenuation != 0.0f
-	        || L->QuadraticAttenuation != 0.0f))
-		return 1;
 
 	/* Without GL_NORMALIZE GL leaves the eye normal as long as the modelview
 	 * makes it, and the shader normalises it. The same answer only while the
@@ -788,6 +782,24 @@ int light_NeedsCpu(GLcontext context)
 		    || fabs(d12) > 1e-3f || fabs(d13) > 1e-3f || fabs(d23) > 1e-3f)
 			return 1;
 	}
+
+	for (i = 0; i < MGL_MAX_LIGHTS; i++)
+		if ((m & (1U << i)) && context->Light[i].SpotCutoff != 180.0f)
+			return 1;           /* no shader has a spot term */
+
+	for (i = 0; !(m & (1U << i)); i++)
+		;
+	L = &context->Light[i];
+	multi = (m & (m - 1)) != 0
+	     || (L->Position[3] != 0.0f
+	         && (L->ConstantAttenuation != 1.0f || L->LinearAttenuation != 0.0f
+	             || L->QuadraticAttenuation != 0.0f));
+	if (multi)
+		return (context->LightModelLocalViewer || context->ColorMaterial_State
+		        || d_DrawIsMultitex(context)) ? 1 : 0;
+
+	if (context->LightModelLocalViewer && light_HasSpecular(context))
+		return 1;               /* the shader's viewer is at infinity (it only moves specular) */
 	return 0;
 }
 

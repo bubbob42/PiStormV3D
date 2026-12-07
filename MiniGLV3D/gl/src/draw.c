@@ -793,12 +793,42 @@ typedef char g_shader_variant_count_check[(sizeof(g_shader_variant) == V3D_MAX_S
 
 static ULONG g_shader_offset[V3D_MAX_SHADER_VARIANTS];   /* byte offset of each shader */
 
-static int gl_EnsureShaders(GLcontext context)
+/*
+ * ONE ASSEMBLY AT A TIME. The pool and the assembler's scratch are file
+ * statics (v3d_assembler.c), and gl_EnsureShaders runs on a context's FIRST
+ * DRAW, not at its creation, outside any lock the shell takes for it. Two
+ * programs drawing for the first time together would assemble into the same
+ * pool, and the second's v3d_assemble_builtin_shaders would free it under the
+ * first (and before the pool, both garbled the shared assembler statics). So
+ * assemble, upload and free hold this semaphore. It is made on first use:
+ * Forbid covers only that InitSemaphore, never the assembly itself.
+ */
+static struct SignalSemaphore s_shader_sem;
+static volatile int s_shader_sem_made;
+
+static void d_ShaderLock(struct ExecBase* SysBase)
+{
+	if (!s_shader_sem_made)
+	{
+		Forbid();
+		if (!s_shader_sem_made)
+		{
+			InitSemaphore(&s_shader_sem);
+			s_shader_sem_made = 1;
+		}
+		Permit();
+	}
+	ObtainSemaphore(&s_shader_sem);
+}
+
+static int gl_EnsureShadersLocked(GLcontext context)
 {
 	V3DContext* backend = &context->backend;
 	ULONG total = 0;
 	int i;
 
+	/* Again, under the lock: two tasks drawing into the same context may both
+	 * have seen it unset, and the first has assembled and uploaded since. */
 	if (backend->shaders_ready)
 		return 0;
 
@@ -868,6 +898,20 @@ static int gl_EnsureShaders(GLcontext context)
 	D(("gl_EnsureShaders: OK, %ld variants in %ld bytes (was 114 x 1024 = 116736), code_mem=%08lx\n",
 	   (LONG)V3D_MAX_SHADER_VARIANTS, (LONG)total, (ULONG)backend->shader_code_mem.hostptr));
 	return 0;
+}
+
+static int gl_EnsureShaders(GLcontext context)
+{
+	struct ExecBase* const SysBase = context->device.sysbase;
+	int rc;
+
+	if (context->backend.shaders_ready)
+		return 0;
+
+	d_ShaderLock(SysBase);
+	rc = gl_EnsureShadersLocked(context);
+	ReleaseSemaphore(&s_shader_sem);
+	return rc;
 }
 
 /*
@@ -2781,7 +2825,24 @@ static void d_LitTailLight(GLcontext context, FLOAT* t, const MGLLight* L, int l
 		px = L->Position[0]; py = L->Position[1]; pz = L->Position[2];
 		if (w == 0.0f)
 		{
-			px *= K; py *= K; pz *= K;
+			/* Normalised first, so the far point is 1e8 away whatever the
+			 * direction's length: a long one (|dir| above ~1e11) would make
+			 * the shader's L.L overflow, and d = d2 * rsqrt(d2) = inf * 0 a
+			 * NaN that poisons every light's sum on the vertex. */
+			GLfloat len2 = px * px + py * py + pz * pz;
+
+			if (len2 > 0.0f)
+			{
+				/* In double: (float)sqrt((double)f) becomes sqrtf, which the
+				 * library's 68881 maths (libm881lite) does not have. */
+				double len = sqrt((double)len2);
+				GLfloat r = (GLfloat)((double)K / len);
+				px *= r; py *= r; pz *= r;
+			}
+			else
+			{
+				px = 0.0f; py = 0.0f; pz = K;
+			}
 		}
 		else
 		{
@@ -2793,6 +2854,12 @@ static void d_LitTailLight(GLcontext context, FLOAT* t, const MGLLight* L, int l
 			k0 = L->ConstantAttenuation;
 			k1 = L->LinearAttenuation;
 			k2 = L->QuadraticAttenuation;
+			/* glLightf refuses negative factors; all three zero would be a
+			 * recip(0) = inf, and inf * 0 (a light that adds nothing here)
+			 * a NaN. A tiny k0 keeps it finite: the light saturates, as GL's
+			 * infinite factor does, and adds 0 where it should. */
+			if (k0 <= 0.0f && k1 <= 0.0f && k2 <= 0.0f)
+				k0 = 1e-20f;
 		}
 	}
 	swap_float32_into(&t[0], px); swap_float32_into(&t[1], py); swap_float32_into(&t[2], pz);
@@ -4989,7 +5056,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	 *
 	 * So the shader gets the modelview and the normal matrix and does the work
 	 * per vertex. Two 4x4 matrices in the tail fit: the plain lit shaders are
-	 * 170 and 175 instructions of 256. */
+	 * 170 and 175 instructions long. */
 	if (lit)
 	{
 		FLOAT*  tail = (FLOAT*)(vu + 1);

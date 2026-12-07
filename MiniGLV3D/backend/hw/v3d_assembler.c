@@ -10981,8 +10981,9 @@ static const char* g_lit_n_textured_epilogue_assembly[] = {
  * allocated by v3d_assemble_builtin_shaders; the scratch is freed as soon as
  * the last shader is validated, the pool by v3d_free_builtin_shaders once
  * gl_EnsureShaders has copied the code to the GPU. The pointers are static,
- * which is safe because assembly is purely internal and strictly sequential --
- * never nested or concurrent (one context initialises at a time). The "object,
+ * which is safe because gl_EnsureShaders holds a semaphore around assembly,
+ * upload and free (draw.c, d_ShaderLock): never nested or concurrent, also
+ * with several programs drawing for the first time at once. The "object,
  * not global" rule this deviates from is about STATE other code observes
  * across calls (V3DTexture, V3DContext).
  */
@@ -11073,7 +11074,8 @@ static int v3d_assemble_into(struct v3d_device_info* devinfo, const char* name,
 
         if (numInstructions >= capacity)
         {
-            D(("v3d_assemble_into: %s ran out of space (max %ld instructions)\n", name, (LONG)capacity));
+            D(("v3d_assemble_into: %s ran out of space (%ld instructions: the per-shader maximum or what is left of the pool)\n",
+               name, (LONG)capacity));
             NOTE_FAILURE(name, "ran out of space", assemblyLines[assemblyLine], assemblyLine);
             return FALSE;
         }
@@ -11262,12 +11264,6 @@ static int v3d_assemble_one_shader(struct v3d_device_info* devinfo, const char* 
 #endif
 }
 
-/*
- * The same thing for a shader the driver does not carry. shader_assembler_test
- * assembles the textured fragment shader this way: its machine code is the only
- * checked-in ground truth we have (straight from rpiv3d.library), but no
- * selector reaches it, so it lives with the test instead of in the driver.
- */
 /* The pool and the validator's scratch, if not there yet. FALSE: no memory. */
 static int v3d_assemble_buffers(V3DDevice* device)
 {
@@ -11298,7 +11294,18 @@ static void v3d_free_scratch(V3DDevice* device)
 }
 
 #ifdef MGLV3D_ASSEMBLE_REPORT
-/* The caller frees the pool (and the scratch) with v3d_free_builtin_shaders. */
+/*
+ * v3d_assemble_one_shader for a shader the driver does not carry.
+ * shader_assembler_test assembles the textured fragment shader this way: its
+ * machine code is the only checked-in ground truth we have (straight from
+ * rpiv3d.library), but no selector reaches it, so it lives with the test
+ * instead of in the driver.
+ *
+ * The code lands in the pool, as the built-in shaders' code does, so the
+ * caller frees the pool (and the scratch) with v3d_free_builtin_shaders -- and
+ * must not call v3d_assemble_builtin_shaders before it is done with `out`,
+ * which frees the pool first.
+ */
 int v3d_assemble_shader(V3DDevice* device, const char* name,
                         const char** assemblyLines, int numAssemblyLines,
                         V3DAssembledShader* out)
@@ -11362,7 +11369,7 @@ static int v3d_assemble_multilight(struct v3d_device_info* devinfo, const char* 
 }
 
 /* Where each variant's code is in the pool, and how long it is -- see
- * v3d_shader_assembler.h. Pointers and counts only (97 x 8 bytes); the code
+ * v3d_shader_assembler.h. Pointers and counts only (8 bytes a variant); the code
  * itself is in the pool, which lives from v3d_assemble_builtin_shaders to
  * v3d_free_builtin_shaders. */
 V3DAssembledShader v3d_shader_variants[V3D_MAX_SHADER_VARIANTS];

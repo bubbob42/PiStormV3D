@@ -558,8 +558,9 @@ extern const char* v3d_assemble_failed_text[V3D_ASSEMBLE_MAX_FAILURES];
 extern int         v3d_assemble_failed_index[V3D_ASSEMBLE_MAX_FAILURES];
 
 /*
- * Assemble one shader the driver does not carry, into the caller's own
- * V3DAssembledShader. shader_assembler_test uses this for the textured fragment
+ * Assemble one shader the driver does not carry, into the pool (the caller's
+ * V3DAssembledShader points there; free it with v3d_free_builtin_shaders).
+ * shader_assembler_test uses this for the textured fragment
  * shader: it is the only shader with checked-in known-good machine code
  * (a demo header, copied from rpiv3d.library, so it predates this assembler),
  * but no selector reaches it, so its assembly text lives with the test.

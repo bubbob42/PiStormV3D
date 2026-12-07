@@ -4579,9 +4579,11 @@ void MGLUnlockDisplay(GLcontext context)
  * the fallback below.
  *
  * On return *base points at the top row of a width*height framebuffer in the
- * render store's layout (bytes B,G,R,A per pixel, rows top-down, *stride
- * bytes per row) -- or, when the target itself is handed out and it is an
- * R5G6B5PC bitmap, little-endian 5:6:5 words (g_mglv3d_readback_target). MGLReadbackEnd must always be called afterwards. A non-NULL
+ * render store's layout (bytes B,G,R,A per pixel, R,G,B,A where
+ * context->TargetRGBA, rows top-down, *stride bytes per row) -- or, when the
+ * target itself is handed out and it is an R5G6B5PC bitmap, little-endian
+ * 5:6:5 words (g_mglv3d_readback_target). MGLReadbackEnd must always be
+ * called afterwards. A non-NULL
  * *lock means the fallback path, and no library call may happen before
  * MGLReadbackEnd (cybergraphics: the address is only valid inside the lock).
  * Returns GL_FALSE, with MGLReadbackEnd still required, if nothing could be

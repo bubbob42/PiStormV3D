@@ -879,7 +879,7 @@ const GLubyte * GLGetString(GLcontext context, GLenum name)
 			 * NOTE the MGL_ prefixes on two entries are deliberate and must
 			 * stay: "GL_MGL_ARB_multitexture" CONTAINS "GL_ARB_multitexture"
 			 * as a substring, so strstr-based detection still finds it. */
-			return (const GLubyte*)"GL_MGL_ARB_multitexture GL_EXT_compiled_vertex_array GL_MGL_packed_pixels GL_EXT_color_table GL_EXT_paletted_texture GL_EXT_shared_texture_palette GL_ARB_vertex_buffer_object GL_EXT_framebuffer_object";
+			return (const GLubyte*)"GL_MGL_ARB_multitexture GL_EXT_compiled_vertex_array GL_MGL_packed_pixels GL_EXT_color_table GL_EXT_paletted_texture GL_EXT_shared_texture_palette GL_ARB_vertex_buffer_object GL_EXT_framebuffer_object GL_SGIS_texture_edge_clamp GL_EXT_texture_edge_clamp";
 
 		/*
 		 * GL says an unrecognised name is GL_INVALID_ENUM and the return is 0.

@@ -846,11 +846,6 @@ struct GLcontext_t
 	GLboolean       PackSwapBytes;
 	GLboolean       PackLsbFirst;
 
-	/* GL_UNPACK_SWAP_BYTES, read only by the wide texel types' conversion
-	 * (texture.c, tex_WideToBytes). Per context: a program's byte order is
-	 * not the next one's, and the block starts cleared (no swap). */
-	GLboolean       UnpackSwapBytes;
-
 	/* TRUE for a render pass that continues a frame after a pass split
 	 * (gl_FrameBegin's force_new_pass branch: a mid-frame colour/depth clear
 	 * or a mid-frame glReadPixels). Such a pass loads the depth its
@@ -1273,6 +1268,11 @@ struct GLcontext_t
 	int                     CpuLitN;       /* vertices lit by this bracket */
 	MGLColor               *CpuLitBack;
 	GLenum                  CpuLitShade;   /* ShadeModel to restore */
+
+	/* GL_UNPACK_SWAP_BYTES, read only by the wide texel types' conversion
+	 * (texture.c, tex_WideToBytes). Per context: a program's byte order is
+	 * not the next one's, and the context starts cleared (no swap). */
+	GLboolean               UnpackSwapBytes;
 
 };
 

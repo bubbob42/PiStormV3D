@@ -481,6 +481,9 @@ enum {
      * from the byteswap pair on slot n holds variant n, so draw.c names them. */
     V3D_SHADER_VARIANT_VERTEX_MULTITEXTURE_COLOUR,
     V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER,
+    /* The same alpha test without the colour, for a multitextured draw in
+     * white: the colourless shader's four varyings. */
+    V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ALPHATEST_GREATER,
 
     /* Counts the entries above: no literal to keep in step, so two appends
      * merged from different changes cannot leave it short. */

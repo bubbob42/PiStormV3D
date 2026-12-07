@@ -814,8 +814,9 @@ void MGLDrawMultitexBuffer(GLcontext context, GLenum BSrc, GLenum BDst, GLenum T
 	static int said = 0;
 
 	/* Validated before anything changes, as GLTexEnvi validates its target and
-	 * pname. MODULATE, DECAL and REPLACE are the three draw.c can dispatch, and
-	 * it maps everything else to MODULATE -- so recording an unsupported mode
+	 * pname. This call takes MODULATE, DECAL and REPLACE; GL_ADD on unit 1 is
+	 * set through glTexEnvi (EXT_texture_env_add), and draw.c maps any other
+	 * mode to MODULATE -- so recording an unsupported mode
 	 * leaves context->TexEnv[1] disagreeing with the combine the draw takes. The
 	 * blend factors need no check here: GLBlendFunc already raises
 	 * GL_INVALID_ENUM for both. */
@@ -1928,8 +1929,7 @@ void GLTexImage2DNoMIP(GLcontext context, GLenum gltarget, GLint level, GLint in
 	tex->color_renderable = (v3d_u8)tex_InternalFormatRenderable(internalformat);
 	/* And whether its texels are the white-plus-alpha of GL_ALPHA data --
 	 * see V3DTexture.alpha_only. */
-	tex->alpha_only = (v3d_u8)(srcfmt == V3D_SRCFMT_A8
-	                           || internalformat == GL_ALPHA || internalformat == GL_ALPHA8);
+	tex->alpha_only = (v3d_u8)(srcfmt == V3D_SRCFMT_A8 || tex->no_alpha == V3D_TEXBASE_ALPHA);
 
 	if (pixels == NULL)
 	{

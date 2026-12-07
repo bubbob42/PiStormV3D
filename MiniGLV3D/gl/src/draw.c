@@ -3588,14 +3588,14 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		switch (e0)
 		{
 			case GL_DECAL:
-				/* DECAL is REPLACE only for a texture without alpha. With
-				 * alpha it blends the texel over the fragment colour by the
+				/* DECAL is REPLACE only for a texture without alpha. For an
+				 * RGBA one it blends the texel over the fragment colour by the
 				 * texel's alpha (GL 1.1 table 3.11), and drawing it as
 				 * REPLACE put the texel's colour everywhere -- a clear texel
 				 * included. Its own shaders (the ENVDECAL pair) for the two
 				 * base shapes, as GL_ADD; anything else stays on the old
-				 * path. Formats for which GL leaves DECAL undefined
-				 * (LUMINANCE, LUMINANCE_ALPHA, ALPHA) take this blend too. */
+				 * path. The other bases (no_alpha non-zero) take the REPLACE
+				 * path below; GL leaves DECAL undefined for all but RGB. */
 				if (!bound_tex->no_alpha && !fog && !alphatest && !smooth_alphatest
 				    && !lit && !smooth_point && !multitextured)
 				{

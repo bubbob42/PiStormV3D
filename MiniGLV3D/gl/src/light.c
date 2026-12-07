@@ -17,9 +17,10 @@
  *     once, when it is set, and stored. That is the light x material products,
  *     which GL multiplies per vertex but which cannot change between vertices.
  *
- *   - THE PER-DRAW PATH (draw.c) owns only what depends on the matrix: carrying
- *     each enabled light into object space, and writing the folded values into
- *     the lit shader's uniform tail.
+ *   - THE PER-DRAW PATH (draw.c) owns only what depends on the matrix: the
+ *     modelview and its inverse-transpose for the normals, written with the
+ *     folded values into the lit shader's uniform tail. (The light position is
+ *     carried into eye space here, once, at glLightfv(GL_POSITION) time.)
  *
  *   - THE QPU VERTEX SHADER owns the per-vertex arithmetic: the dot product, the
  *     clamp at zero, and the accumulation.
@@ -112,7 +113,7 @@ static void light_Copy4(GLfloat *dst, const GLfloat *src)
 /*
  * The fold. Recomputed whenever any lighting state changes, which is why the
  * per-draw path can write the uniform tail with no arithmetic beyond the
- * object-space transform.
+ * normal matrix (the modelview's inverse-transpose).
  *
  * LitBase collects every term that does not depend on a normal:
  *

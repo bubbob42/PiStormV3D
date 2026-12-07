@@ -938,8 +938,8 @@ void        GLCallList(GLcontext context, GLuint list);
  * record that being lit otherwise frees, plus its own vertex shader per lit
  * shape. It is paid only by a draw that enables it; see glColorMaterial.
  *
- * GL_SPECULAR is stored and folded but the shader does not yet consume it; see
- * the note on GLMaterialf in light.c.
+ * GL_SPECULAR is consumed: the lit shaders add the specular product times
+ * (N.H)^shininess, viewer at infinity, only where N.L > 0.
  * ========================================================================== */
 
 /*
@@ -991,11 +991,11 @@ void        GLCallList(GLcontext context, GLuint list);
 #define GL_AMBIENT_AND_DIFFUSE      0x1602
 
 /* GL_NORMALIZE and GL_RESCALE_NORMAL are absent ON PURPOSE, not overlooked.
- * Without them the GL-conformant normal transform is n' = n . M_inv3x3 with NO
- * renormalisation, which is what lets the light direction be carried into
- * object space once per draw instead of every normal being transformed and
- * renormalised per vertex. Adding the token would oblige the shader to
- * renormalise, so do not add it without the shader work to honour it. */
+ * The lit shaders transform each normal into eye space (the inverse-transpose
+ * of the modelview) and renormalise it per vertex, so lighting behaves as with
+ * GL_NORMALIZE always ON; GL's default, normalisation OFF (the transformed
+ * normal used as it is, scaled with the modelview), is not implemented. The
+ * tokens stay out until the shader can do both. */
 
 void        GLLightf(GLcontext context, GLenum light, GLenum pname, GLfloat param);
 void        GLLightfv(GLcontext context, GLenum light, GLenum pname, const GLfloat *params);

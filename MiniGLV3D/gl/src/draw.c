@@ -833,6 +833,7 @@ static int gl_EnsureShaders(GLcontext context)
 	if (v3d_mem_alloc(&context->device, &backend->shader_code_mem, total) < 0)
 	{
 		D(("gl_EnsureShaders: v3d_mem_alloc failed for %ld bytes\n", (LONG)total));
+		v3d_free_builtin_shaders(&context->device);
 		return -2;
 	}
 	/* No explicit memset here -- v3d_mem_alloc's own AllocVec call already
@@ -847,6 +848,9 @@ static int gl_EnsureShaders(GLcontext context)
 		for (k = 0; k < s->numInstructions; k++)
 			dst[k] = byteswap64(s->instructions[k]);
 	}
+	/* The host copy has done its job: the GPU's is the one every draw uses,
+	 * so the pool goes now rather than staying for the library's life. */
+	v3d_free_builtin_shaders(&context->device);
 
 	{
 		struct ExecBase* const SysBase = context->device.sysbase;

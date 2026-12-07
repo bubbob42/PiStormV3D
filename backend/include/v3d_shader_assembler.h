@@ -16,23 +16,30 @@
  */
 
 /*
- * Not a hardware ceiling and not a layout constraint -- purely the host buffer
- * each variant assembles into. There is no GPU-side limit: gl_EnsureShaders
- * (draw.c) lays the shaders end to end and records each offset in
- * g_shader_offset, so a longer shader simply takes more bytes and the next one
- * starts after it. A shader past this cap fails to assemble ("ran out of
- * space") and v3d_assemble_builtin_shaders returns FALSE -- loudly, at init,
- * caught by shader_assembler_test.
+ * HOST-SIDE CAPACITIES, NOT HARDWARE CEILINGS. There is no GPU-side limit:
+ * gl_EnsureShaders (draw.c) lays the shaders end to end and records each
+ * offset in g_shader_offset, so a longer shader simply takes more bytes and
+ * the next one starts after it.
  *
- * One capacity for every variant. Splitting it -- 128 with a separate 256-entry
- * buffer for the one shader that needs more -- buys nothing but a special case
- * at every use, so the one capacity costs 70 * 256 * 8 = 143,360 bytes here
- * instead of 71,680, and the lit shaders have room to unroll per light.
+ * V3D_SHADER_MAX_INSTRUCTIONS is the longest ONE shader may be: it sizes the
+ * validator's scratch (the unpacked instructions, 88 bytes each).
+ * V3D_SHADER_POOL_INSTRUCTIONS is what ALL of them may take together: the
+ * packed machine code of every variant goes, end to end, into one pool of that
+ * many 8-byte instructions. Both buffers are allocated by
+ * v3d_assemble_builtin_shaders and live only until gl_EnsureShaders has copied
+ * the code to the GPU (v3d_free_builtin_shaders): nothing reads the host copy
+ * after the upload, so the library keeps none of it. A shader past either cap
+ * fails to assemble ("ran out of space") and v3d_assemble_builtin_shaders
+ * returns FALSE -- loudly, at init, caught by shader_assembler_test.
+ *
+ * Today's 97 shaders total 5,091 instructions, the longest 209; the fixed
+ * 97 x 256 host buffers this replaces held 199,044 bytes for good.
  */
-#define V3D_SHADER_MAX_INSTRUCTIONS 256
+#define V3D_SHADER_MAX_INSTRUCTIONS   1024
+#define V3D_SHADER_POOL_INSTRUCTIONS 16384
 
 typedef struct V3DAssembledShader {
-    v3d_qpu_instruction instructions[V3D_SHADER_MAX_INSTRUCTIONS]; /* packed 64-bit QPU machine code, ready for byteswap64 + upload */
+    v3d_qpu_instruction* instructions; /* packed 64-bit QPU machine code in the pool, ready for byteswap64 + upload */
     int numInstructions;
 } V3DAssembledShader;
 
@@ -491,23 +498,24 @@ enum {
 };
 
 /*
- * Shared storage for every assembled shader variant -- static (not a
- * stack-local, not a function-local of any kind), since this is
- * genuinely persistent state other code needs to reach, unlike the
- * purely transient per-call scratch buffers inside v3d_assembler.c
- * (which stay private to that file -- see its own comment on
- * unpackedInstructions/assembleArguments for why those are static for a
- * different reason). Defined once in v3d_assembler.c.
+ * Where each assembled shader variant is: its machine code (in the pool, see
+ * above) and its length. Defined once in v3d_assembler.c. Valid between a
+ * successful v3d_assemble_builtin_shaders and v3d_free_builtin_shaders; all
+ * zero outside that.
  */
 extern V3DAssembledShader v3d_shader_variants[V3D_MAX_SHADER_VARIANTS];
 
 /*
- * Assembles the built-in shaders via the ported QPU assembler, into
- * v3d_shader_variants[]. Returns TRUE on success, FALSE if any shader
- * fails to assemble/pack/validate (details go to D()/kprintf, matching
- * rpiv3d.library's own v3d_assemble() error reporting).
+ * Assembles the built-in shaders via the ported QPU assembler, into a pool
+ * allocated here, and points v3d_shader_variants[] at them. Returns TRUE on
+ * success, FALSE if the buffers cannot be allocated or any shader fails to
+ * assemble/pack/validate (details go to D()/kprintf, matching rpiv3d.library's
+ * own v3d_assemble() error reporting); on FALSE nothing stays allocated.
+ * After a TRUE, the caller frees the pool with v3d_free_builtin_shaders once it
+ * has copied the code where it needs it (gl_EnsureShaders: to the GPU).
  */
 int v3d_assemble_builtin_shaders(V3DDevice* device);
+void v3d_free_builtin_shaders(V3DDevice* device);
 
 /*
  * TEST-ONLY, AND NOT IN THE DRIVER. Everything below exists for

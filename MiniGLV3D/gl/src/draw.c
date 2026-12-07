@@ -3684,7 +3684,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		 * leaves it right. */
 		if (replace_white)
 		{
-			if (bound_tex->no_alpha == V3D_TEXBASE_NOALPHA)
+			if (bound_tex->no_alpha == V3D_TEXBASE_NOALPHA ||
+			    bound_tex->no_alpha == V3D_TEXBASE_LUMINANCE)
 				replace_kind = D_RK_A;
 			else if (bound_tex->no_alpha == V3D_TEXBASE_ALPHA && e0 == GL_REPLACE)
 				replace_kind = D_RK_RGB;

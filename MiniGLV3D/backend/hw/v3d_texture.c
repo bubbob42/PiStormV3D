@@ -1014,7 +1014,8 @@ void v3d_texture_emit_state(V3DDevice* device, V3DContext* context, V3DTexture* 
     /* An RGB texture reads alpha 1. Uploads already store 255 there; a
      * framebuffer object's job stores whatever alpha was drawn. Only the RGB
      * base (V3D_TEXBASE_NOALPHA): INTENSITY and ALPHA textures carry their
-     * alpha in the texel, as RGBA ones do. */
+     * alpha in the texel, as RGBA ones do, and a LUMINANCE one, never a
+     * framebuffer object's target, is stored with 255. */
     ts->swizzle_a = (tex->no_alpha == V3D_TEXBASE_NOALPHA) ? v3d_SWIZZLE_ONE : v3d_SWIZZLE_ALPHA;
 
     /* As in MESA's v3dvx_image.c (v3dvx_pack TEXTURE_SHADER_STATE),

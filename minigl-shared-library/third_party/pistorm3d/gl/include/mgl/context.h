@@ -1223,7 +1223,81 @@ struct GLcontext_t
 	MGLMaterial             BackMaterial;
 	GLboolean               LitBackPass;
 
+	/*
+	 * SEVERAL CONTEXTS: values global in storage but per context in meaning,
+	 * saved here while another context runs (draw.c, mglv3d_ContextSwitch):
+	 * the frame number textures are stamped with, and dlist.c's lists, their
+	 * names, the list being compiled and its mode.
+	 */
+	int                     V3DFrameNumber;
+	void *                  DlList;        /* dlist.c's table (dl_list *) */
+	GLuint                  DlNList;
+	GLuint                  DlCompiling;
+	GLenum                  DlMode;
+	GLboolean               LiveCounted;   /* counted in context.c's s_live_contexts */
+
+	/*
+	 * A 16-bit target (an R5G6B5PC bitmap): the final colour store and its
+	 * load use V3D's BGR565 output (Target565Swap would choose the swapped
+	 * order, but B5G6R5PC is refused: r_b_swap does not give it). The internal scratch buffer stays 32-bit (TargetRGBA's
+	 * order). FALSE: a 32-bit target, as before.
+	 */
+	GLboolean               Target565;
+	GLboolean               Target565Swap;
+
+	/*
+	 * PANNING FLIP (fullscreen, opt-in: ENV MGLPanFlip=1, two or more buffers
+	 * asked, no VideoCore.card with a blank interrupt). The screen is twice
+	 * the display's height; frames render into the half not on display
+	 * (vmembase = PanBase + PanHidden * h * bprow) and MGLSwitchDisplay pans
+	 * the display onto the finished half (RyOffset + ScrollVPort, which waits
+	 * for the blank): double buffered and in sync without the card's flip.
+	 */
+	GLboolean               PanFlip;
+	int                     PanHidden;     /* the half rendered into: 0 top, 1 bottom */
+	GLboolean               PanFrameDrawn; /* this frame wrote the hidden half (MGL_PAN_READ_HALF) */
+	ULONG                   PanBase;       /* the screen bitmap's base, as last locked */
+	int                     PanHeight;     /* rows of one half (the display's height) */
+
+	/*
+	 * Lighting the shader cannot do, done on the CPU (light.c, light_CpuBegin):
+	 * several lights, attenuation, spot lights, unnormalised normals. For the
+	 * one draw inside the bracket the vertex colours hold the lit colours,
+	 * Lighting_State is off and the shade model smooth; CpuLitSave keeps the
+	 * vertices' own colours (and, two-sided, the back colours after them) and
+	 * is grow-only, freed with the context. CpuLitBack points at the back
+	 * colours while a two-sided draw is inside the bracket, else NULL.
+	 */
+	MGLColor               *CpuLitSave;
+	int                     CpuLitCap;     /* colours CpuLitSave holds */
+	int                     CpuLitN;       /* vertices lit by this bracket */
+	MGLColor               *CpuLitBack;
+	GLenum                  CpuLitShade;   /* ShadeModel to restore */
+
 };
+
+/*
+ * light.c: lighting the lit shaders cannot do (several lights, attenuation,
+ * spot, unnormalised normals) is done on the CPU around ONE draw call, which
+ * then sees lit vertex colours, GL_LIGHTING off and GL_SMOOTH. Every draw call
+ * of a vertex-buffer draw goes through this: GLEnd, the gathered array draws,
+ * the list replay. One test when lighting is off.
+ */
+int  light_CpuBegin(GLcontext context);
+void light_CpuEnd(GLcontext context);
+#define MGL_CPULIT_DRAW(context, call) \
+	do { int cpulit_ = (context)->Lighting_State && light_CpuBegin(context); \
+	     call; \
+	     if (cpulit_) light_CpuEnd(context); } while (0)
+
+/*
+ * The panning flip's half that holds the newest picture, for a reader (the
+ * colour load of a frame that does not clear, the readback, mglWriteShotPPM):
+ * the hidden half once this frame has written it -- a pass stored into it, or
+ * the CPU drew into it through mglLockBack (PanFrameDrawn) -- and the half on
+ * display, the frame last shown, before that. 0 top, 1 bottom.
+ */
+#define     MGL_PAN_READ_HALF(c) ((c)->PanFrameDrawn ? (c)->PanHidden : !(c)->PanHidden)
 
 #define     CurrentT  (&(context->Texture[context->TextureNr]))
 #define     SwitchT   context->TextureNr = !(context->TextureNr)

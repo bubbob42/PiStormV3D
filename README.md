@@ -56,9 +56,12 @@ These are absent, not partial:
 `gl*` call and `MiniGLClose()` at the end, and link the import library,
 `lib/libminigl_dispatch.a` (built below).
 
-A program built with these headers needs minigl.library 31.0 or later:
-`MINIGL_VERSION` is 31, the dispatch table has 231 slots and the dispatch ABI
-is 5. A program built with a 29.x or 30.0 SDK runs on 31.0 unchanged.
+A program built with these headers needs minigl.library 31.0 or later.
+The dispatch table has 232 slots and the dispatch ABI is 5. The first 215
+slots match the Amiberry MiniGL 30.4 SDK, including `glTexParameterf`.
+On PiStorm, `glTexParameterf` and `glTexParameterfv` accept the same filter
+and wrap parameters as `glTexParameteri`; they do not add LOD or anisotropy
+controls. Programs built with the 29.x or 30.0 SDK still run on 31.0.
 
 The other way in is to link the driver archive, `libminiglv3d.a`, statically.
 Then `MiniGLOpen()` is not used and `MGLInit()` is the first call, as with the
@@ -97,6 +100,7 @@ and why; `-fno-strict-aliasing` in particular is not optional.
 | `MiniGLV3D/gl/` | the GL, GLU and GLUT layer and its headers |
 | `MiniGLV3D/backend/` | the V3D back end: command lists, the shader assembler, textures, memory, job submission |
 | `MiniGLV3D/Makefile` | builds the driver archive, `libminiglv3d.a` |
+| `MiniGLV3D/doc/` | the AutoDoc: `mgl.doc`, every entry point, and `mgl_changes.doc`, its revision history |
 | `minigl-shared-library/` | the shared library around the driver: the library and its dispatch table (`library/`), the client headers (`include/`), the import library's sources (`client/`) and copies of the driver's headers (`third_party/pistorm3d/`) |
 | `backend/include/` | a copy of `MiniGLV3D/backend/include`, which the client header `mgl/vertexbuffer.h` reaches as `../../../backend/include` |
 

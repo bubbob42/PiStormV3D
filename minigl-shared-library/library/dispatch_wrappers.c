@@ -1563,6 +1563,13 @@ static GLboolean W_GLUnmapBuffer(GLcontext context, GLenum target)
     return r;
 }
 
+static void W_GLTexParameterf(GLcontext context, GLenum target, GLenum pname, GLfloat param)
+{
+    if (Sh_Enter(context))
+        MiniGLDispatchTable.GLTexParameterf(context, target, pname, param);
+    Sh_Leave();
+}
+
 static GLboolean W_GLIsRenderbuffer(GLcontext context, GLuint renderbuffer)
 {
     GLboolean r = (GLboolean)0;
@@ -1904,6 +1911,7 @@ void Sh_FillWrapped(MGLDispatchTable *t)
     t->GLGetBufferParameteriv = W_GLGetBufferParameteriv;
     t->GLMapBuffer = W_GLMapBuffer;
     t->GLUnmapBuffer = W_GLUnmapBuffer;
+    t->GLTexParameterf = W_GLTexParameterf;
     t->GLIsRenderbuffer = W_GLIsRenderbuffer;
     t->GLBindRenderbuffer = W_GLBindRenderbuffer;
     t->GLDeleteRenderbuffers = W_GLDeleteRenderbuffers;

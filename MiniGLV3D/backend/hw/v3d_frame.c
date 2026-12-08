@@ -162,7 +162,7 @@ static int     s_sacrifice_users = 0;   /* contexts holding it (v3d_frame_hold_s
  * job that would take the Amiga's last memory is refused here instead and
  * finished on the sacrificial block (v3d_wait_binning_timeout), so the
  * system keeps running and the job's blocks come back at once. */
-#define V3D_SPILL_RESERVE (8UL * 1024UL * 1024UL)
+#define V3D_SPILL_RESERVE (3000UL * 1024UL * 1024UL) /* TEST: every new block refused */
 
 /* Room for one more entry: doubles the list (AllocVec) when full. 0 only if
  * that allocation fails. */

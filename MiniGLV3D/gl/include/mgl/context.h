@@ -442,7 +442,9 @@ struct GLcontext_t
 	double      ClearDepth;
 	MGLColor    CurrentColor;
 
- //Surgeon: minimize color-update calls
+	/* Surgeon's. Set by every glColor, cleared by glBegin: TRUE at the draw
+	 * means a colour was set inside the block, which GL_FLAT and the
+	 * multitexture colour read (draw.c, d_FlatWanted, mt_colour). */
 	GLboolean   UpdateCurrentColor;
 
 	GLfloat     CurrentTexS, CurrentTexT, CurrentTexQ;

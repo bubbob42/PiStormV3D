@@ -2800,7 +2800,7 @@ static const char* g_vertex_shader_multitexture_assembly[] =
  * multitexture_assembly plus a colour passthrough: r,g,b,a from VPM input
  * words 7-10 (the third attribute record, after position and the two
  * texcoord pairs), written straight out as varyings 8-11 after
- * s0,t0,s1,t1 through rf8, which is free until the screen-x computation --
+ * s0,t0,s1,t1 through rf4-rf7, which are free until the matrix multiply --
  * no register above rf16 is held. That is exactly the varying layout
  * g_fragment_shader_lit_multitexture_assembly reads (four texcoords,
  * then the colour), so the unlit multitextured draw that has a colour pairs
@@ -2827,19 +2827,19 @@ static const char* g_vertex_shader_multitexture_colour_assembly[] =
     "ldvpmv_in rf12,  4 ; nop", // t0
     "ldvpmv_in rf14,  5 ; nop", // s1
     "ldvpmv_in rf15,  6 ; nop", // t1
-    /* The colour is read and written straight through rf8 (free until the
-     * screen-x computation below), as the lit multitexture shader does with
-     * unit 1's pair: no register above rf16 is held. stvpmv addresses its
-     * slot, so writing 8-11 ahead of the position is committed together by
-     * the vpmwt. */
-    "ldvpmv_in rf8,  7 ; nop", // r
-    "stvpmv 8, rf8 ; nop",
-    "ldvpmv_in rf8,  8 ; nop", // g
-    "stvpmv 9, rf8 ; nop",
-    "ldvpmv_in rf8,  9 ; nop", // b
-    "stvpmv 10, rf8 ; nop",
-    "ldvpmv_in rf8, 10 ; nop", // a
-    "stvpmv 11, rf8 ; nop",
+    /* EVERY INPUT IS READ BEFORE ANY OUTPUT IS WRITTEN. The input and output
+     * VPM segments are shared (the record leaves the separate-blocks bit
+     * clear), so output 9 is input 9's location: a write to it before input 9
+     * is read can replace b with g. Mesa's rule, qpu_schedule.c: all reads of
+     * a location before all writes. rf4-rf7 are free until the matrix multiply. */
+    "ldvpmv_in rf4,  7 ; nop", // r
+    "ldvpmv_in rf5,  8 ; nop", // g
+    "ldvpmv_in rf6,  9 ; nop", // b
+    "ldvpmv_in rf7, 10 ; nop", // a
+    "stvpmv 8, rf4 ; nop",
+    "stvpmv 9, rf5 ; nop",
+    "stvpmv 10, rf6 ; nop",
+    "stvpmv 11, rf7 ; nop",
 
     /* Matrix multiply -- byte-for-byte identical to g_vertex_shader_assembly. */
     "nop ; nop ; ldunif",

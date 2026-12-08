@@ -22,7 +22,35 @@ mgl.lib/--changelog--
 	2 October's four entries were merged into 1.13, the highest it had reached,
 	instead of back into 1.10.
 
-	1.25 (20261207) - 15 AREAS, one revision for the day.
+	1.26 (20261208) - 4 AREAS, one revision for the day.
+	
+	                  MULTITEXTURE TAKES THE PRIMARY COLOUR, AND THE GL_GREATER ALPHA TEST. With
+	                  GL_MODULATE on both units and no fog a multitextured draw is now colour x texel0 x
+	                  texel1, GL 1.1 3.8.9, from immediate mode, arrays and display lists; a draw in
+	                  white keeps the shader without the colour. glAlphaFunc: GL_GREATER now tests a
+	                  multitextured draw, lit or not; the other compare functions still draw it
+	                  untested.
+	
+	                  GL 1.1 STATE CALLS. glDisable of a GL 1.1 capability the driver does not implement
+	                  (stencil, clip planes, stipple, logic op, 1D textures, texgen R and Q, evaluator
+	                  maps) is no error; enabling one still records GL_INVALID_ENUM. glInterleavedArrays
+	                  now takes GL_N3F_V3F, GL_C4F_N3F_V3F, GL_T2F_N3F_V3F and GL_T2F_C4F_N3F_V3F,
+	                  setting the normal array. glGenLists records GL_OUT_OF_MEMORY when it returns 0 for
+	                  a range it cannot hold.
+	
+	                  BINNER SPILL: A FRAME THAT CANNOT HAVE MORE TILE MEMORY IS DROPPED, THE GPU KEEPS
+	                  RUNNING. A spill block is refused when its allocation fails or less than 8 MB of
+	                  free memory would be left; the binning job is now finished on a spare block and the
+	                  frame dropped, and the next frame draws. The binner no longer stays waiting for
+	                  memory, with every later frame timing out until the Pi is power-cycled.
+	
+	                  GL_FOG UNDER glOrtho FOGS BY DEPTH. The fog distance is the eye-space |z|; under
+	                  glOrtho, where every vertex has w = 1, it now comes from the window depth, so an
+	                  orthographic scene is no longer fogged by one factor at every depth. A projection
+	                  whose last row carries x or y terms, a modelview whose last row is not 0 0 0 1 and
+	                  vertices with w other than 1 fog by the clip w.
+	
+	1.25 (20261207) - 17 AREAS, one revision for the day.
 	
 	                  GLFINISH RENDERS THE DRAWS BINNED SO FAR. Everything issued before it is complete
 	                  when it returns, as GL 1.1 requires: a frame holding geometry is split the way
@@ -103,6 +131,19 @@ mgl.lib/--changelog--
 	                  stays GL_MODULATE under GL_ADD. glGetString: GL_EXTENSIONS lists
 	                  GL_EXT_texture_env_add, and the entry names all nine extensions.
 	                  MGLDrawMultitexBuffer: GL_ADD on unit 1 is set with glTexEnvi.
+	
+	                  TWO-SIDED LIGHTING, AND ARRAY QUADS UNDER GL_LINE. glLightModelf:
+	                  GL_LIGHT_MODEL_TWO_SIDE lights back faces with the back material and flipped
+	                  normals, in a second culled pass. glMaterialf, glMaterialfv, glGetMaterialfv and
+	                  glColorMaterial: GL_FRONT and GL_BACK name GL's two materials. glEnable and
+	                  glLightfv say so. glPolygonMode: quads from glDrawArrays and glDrawElements keep
+	                  their four edges, with no diagonal.
+	
+	                  GL_FLAT IN THE PROVOKING VERTEX'S COLOUR. glShadeModel: each primitive takes its
+	                  provoking vertex's colour, lit or unlit, from immediate mode, vertex arrays,
+	                  locked arrays and display lists, points and lines included; it drew in the
+	                  current colour. Flat draws before the first glColor take GL's initial white, and
+	                  a scissored glClear no longer leaves its clear colour behind for them.
 	
 	1.24 (20261206) - LOCKED GL_TRIANGLES, one revision for the day.
 	

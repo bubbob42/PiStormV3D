@@ -69,17 +69,8 @@ extern void d_DrawTriangleStrip(GLcontext context);
 extern void d_DrawQuads(GLcontext context);
 extern void d_DrawQuadStrip(GLcontext context);
 
-/* Whether a vertex of the block being built may carry a colour other than
- * white: the current colour was not white at glBegin, or a glColor inside the
- * block set one. draw.c (mt_colour) reads it to give an unlit multitextured
- * draw its vertex colour without scanning every vertex -- the scan cost GLQuake
- * 2.4 % for a world drawn in white. dlist.c sets it for a list block's replay. */
-int g_mglv3d_colour_seen = 0;
-
 void GLBegin(GLcontext context, GLenum mode)
 {
-	g_mglv3d_colour_seen = (context->CurrentColor.r != 1.0f || context->CurrentColor.g != 1.0f ||
-	                        context->CurrentColor.b != 1.0f || context->CurrentColor.a != 1.0f);
 	context->CurrentTexQValid = GL_FALSE;
 	/* CurrentTexQValid (Surgeon's, in MiniGL) is cleared here and set only
 	 * by glTexCoord4f. CurTexQ0, the q GLVertex4f latches into every vertex,
@@ -95,6 +86,11 @@ void GLBegin(GLcontext context, GLenum mode)
 	/* Reset per glBegin/glEnd sequence; see context.h's comment on
 	 * UsedArrayElement. */
 	context->UsedArrayElement = GL_FALSE;
+	/* SetCurrentColor sets it again: TRUE at glEnd means a colour was set
+	 * inside the block, the only way its vertices' colours can differ from
+	 * the current one -- GL_FLAT looks at them only then (draw.c,
+	 * d_FlatWanted). */
+	context->UpdateCurrentColor = GL_FALSE;
 
 	switch((int)mode)
 	{
@@ -441,8 +437,6 @@ static inline void SetCurrentColor(GLcontext context, GLfloat red, GLfloat green
 	context->CurrentColor.b = blue;
 	context->CurrentColor.a = alpha;
 	context->UpdateCurrentColor = GL_TRUE;
-	if (red != 1.0f || green != 1.0f || blue != 1.0f || alpha != 1.0f)
-		g_mglv3d_colour_seen = 1;
 
 	context->backend.fixed_color =
 		  ((v3d_u32)(alpha * 255.0f) << 24)

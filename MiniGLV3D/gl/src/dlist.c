@@ -642,6 +642,7 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
     GLboolean  save_rw  = context->VBRealW;
     GLfloat   *keep;
     GLboolean  texgen;
+    GLboolean  save_ucc = context->UpdateCurrentColor;
 
     if (b->nverts == 0)
         return;
@@ -776,16 +777,6 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
         }
     }
 
-    /* The block's vertices carry their own colours unless it is colour
-     * agnostic, when they carry the current one (vertexbuffer_min.c). */
-    {
-        extern int g_mglv3d_colour_seen;
-
-        g_mglv3d_colour_seen = (!b->colour_agnostic ||
-                                context->CurrentColor.r != 1.0f || context->CurrentColor.g != 1.0f ||
-                                context->CurrentColor.b != 1.0f || context->CurrentColor.a != 1.0f);
-    }
-
     /*
      * An ArrayElement batch keeps the context's OWN buffers: GLDrawElements
      * gathers every vertex afresh from the arrays (by the batch's indices) into
@@ -806,6 +797,10 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
     }
     context->CurrentPrimitive    = b->primitive;
     context->VBRealW             = b->realw;
+    /* What GLBegin clears and glColor sets: whether the batch's vertices can
+     * differ from the current colour, which GL_FLAT and the multitexture
+     * colour look at (draw.c, d_FlatWanted, mt_colour). A colour-agnostic batch was given it just above. */
+    context->UpdateCurrentColor  = b->colour_agnostic ? GL_FALSE : GL_TRUE;
 
     /*
      * GLEnd's remaining responsibilities, in its order. The empty-block early-out is
@@ -872,6 +867,7 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
     context->CurrentDraw         = save_dr;
     context->UsedArrayElement    = save_uae;
     context->VBRealW             = save_rw;
+    context->UpdateCurrentColor  = save_ucc;
 }
 
 void GLCallList(GLcontext context, GLuint list)

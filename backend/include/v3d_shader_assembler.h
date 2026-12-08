@@ -484,8 +484,7 @@ enum {
      * the primary colour): the multitexture vertex shader with a colour
      * passthrough, paired with FRAGMENT_LIT_MULTITEXTURE, which reads the
      * colour as four varyings; and that fragment shader with the GL_GREATER
-     * alpha test, for a multitextured draw under the alpha test. Appended:
-     * from the byteswap pair on slot n holds variant n, so draw.c names them. */
+     * alpha test, for a multitextured draw under the alpha test. */
     V3D_SHADER_VARIANT_VERTEX_MULTITEXTURE_COLOUR,
     V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER,
     /* The same alpha test without the colour, for a multitextured draw in

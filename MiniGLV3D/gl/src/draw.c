@@ -1900,7 +1900,6 @@ static inline void d_PackTextured(FLOAT* t, const MGLVertex* v)
  * position array, where only d_HasRealW below can tell. Both gatherers store
  * q = 1.0f either way, so the position's component count alone picks 1 or 2. */
 int g_mglv3d_vb_gather = 0;
-extern int g_mglv3d_colour_seen;   /* vertexbuffer_min.c */
 
 /* Set by the array draws (DRAW_GATHERED, vertexarray.c/vertexelements.c)
  * when a normal array is enabled: each gathered vertex's `normal` indexes its
@@ -2966,7 +2965,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	GLboolean colormaterial;
 	GLboolean mt_colour;
 	GLboolean mt_alphatest;
-	GLboolean lit_mt_greater;   /* lit, multitextured, GL_GREATER: the colour alpha-test shader */
+	ULONG     mt_bits;          /* D_SR_MTCOLOUR | D_SR_MTALPHATEST, from the two above */
 	GLboolean needs_real_w;
 	GLboolean draw_has_real_w;
 	GLboolean real_w_combined;
@@ -3483,41 +3482,38 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	/* THE VERTEX COLOUR OF AN UNLIT MULTITEXTURED DRAW. GL 1.1 3.8.9: unit 0
 	 * modulates the primary colour and unit 1 the result, so the fragment is
 	 * colour x texel0 x texel1. FRAGMENT_MULTITEXTURE computes texel0 x texel1
-	 * and its vertex shader passes no colour, so a vertex-coloured light
-	 * vanished once unit 1 had a texture (DevilutionX on the PiStorm). A draw
-	 * whose colours are all white keeps that shader -- white x t0 x t1 is
-	 * t0 x t1 -- so GLQuake's lightmapped world, drawn in white, costs a test.
-	 * Whether a colour is there comes from where the vertices came from, not
-	 * from scanning them: scanning cost GLQuake 2.4 %. One that has a colour takes VERTEX_MULTITEXTURE_COLOUR
-	 * and FRAGMENT_LIT_MULTITEXTURE, which reads the colour as four varyings.
+	 * and its vertex shader passes no colour, so a draw that has one takes
+	 * VERTEX_MULTITEXTURE_COLOUR and FRAGMENT_LIT_MULTITEXTURE, which reads it
+	 * as four varyings. A draw in white keeps the colourless pair -- white x
+	 * t0 x t1 is t0 x t1 -- and whether a colour is there comes from where the
+	 * vertices came from, as for d_FlatWanted, never from scanning them.
 	 *
-	 * AND ITS ALPHA TEST. `alphatest` excludes multitextured draws, and no
-	 * multitexture alpha-test shader existed, so the test was dropped: an
-	 * atlas's clear texels drew. GL_GREATER -- the compare function games use
-	 * for cut-outs -- has a shader now, with the colour and without (a draw
-	 * in white keeps the four varyings); the other compare functions still
-	 * draw untested.
+	 * AND ITS ALPHA TEST: GL_GREATER, the compare function games use for
+	 * cut-outs, has a shader with the colour and one without; the other
+	 * compare functions draw untested.
 	 *
 	 * GL_MODULATE on both units only, no fog, no clip space or real w: the
 	 * colour shaders are the modulate combine, and the other shapes have
-	 * their own shaders without a colour input. */
+	 * their own shaders without a colour input. A draw that is not
+	 * multitextured stops at the first test, one in another environment at
+	 * the second or third. mt_bits carries both as shape bits, which the
+	 * shape and the fragment selector read without a test of their own. */
 	mt_colour = GL_FALSE;
 	mt_alphatest = GL_FALSE;
-	if (multitextured && !lit && !fog && !use_clip_space && !needs_real_w && multitex_env == 0
-	    && context->TexEnv[0] == GL_MODULATE && context->TexEnv[1] == GL_MODULATE)
+	mt_bits = 0;
+	if (multitextured && context->TexEnv[0] == GL_MODULATE && context->TexEnv[1] == GL_MODULATE
+	    && !lit && !fog && !use_clip_space && !needs_real_w)
 	{
 		mt_alphatest = (context->backend.alpha_test_enable == GL_TRUE &&
 		                context->backend.alpha_func == V3D_ALPHAFUNC_GREATER) ? GL_TRUE : GL_FALSE;
-		if (g_mglv3d_vb_gather)
-			/* An array draw: the colour array, or the current colour. */
-			mt_colour = ((context->ClientState & GLCS_COLOR) ||
-			             context->CurrentColor.r != 1.0f || context->CurrentColor.g != 1.0f ||
-			             context->CurrentColor.b != 1.0f || context->CurrentColor.a != 1.0f) ? GL_TRUE : GL_FALSE;
-		else
-			/* A glBegin block or a list block (vertexbuffer_min.c, dlist.c).
-			 * A glArrayElement block is drawn through GLDrawElements, a
-			 * gathered draw: the branch above. */
-			mt_colour = g_mglv3d_colour_seen ? GL_TRUE : GL_FALSE;
+		/* An array draw: its colour array. A glBegin or list block: a glColor
+		 * inside it (UpdateCurrentColor). Either: the current colour. A
+		 * glArrayElement block is drawn through GLDrawElements, an array draw. */
+		mt_colour = ((g_mglv3d_vb_gather ? (context->ClientState & GLCS_COLOR) != 0
+		                                 : context->UpdateCurrentColor != GL_FALSE) ||
+		             context->CurrentColor.r != 1.0f || context->CurrentColor.g != 1.0f ||
+		             context->CurrentColor.b != 1.0f || context->CurrentColor.a != 1.0f) ? GL_TRUE : GL_FALSE;
+		mt_bits = (mt_colour ? D_SR_MTCOLOUR : 0) | (mt_alphatest ? D_SR_MTALPHATEST : 0);
 	}
 
 	if (!s_lit_excl_said && context->Lighting_State && !lit)
@@ -3550,10 +3546,10 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	 * texcoords, the lit colour) and its uniforms (the TMU pairs, alpha_ref,
 	 * the TLB word) are what FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER
 	 * reads, so GL_GREATER takes that shader. The other compare functions keep
-	 * FRAGMENT_LIT_MULTITEXTURE, untested -- and without the depth-write flag,
-	 * which that shader has no tlbu for (it wrote no depth at all). */
-	lit_mt_greater = (lit_alphatest && multitextured &&
-	                  context->backend.alpha_func == V3D_ALPHAFUNC_GREATER) ? GL_TRUE : GL_FALSE;
+	 * FRAGMENT_LIT_MULTITEXTURE, untested -- and without the depth-write flag:
+	 * that shader has no tlbu, and with the flag set it writes no depth. The
+	 * GL_GREATER test sits behind lit_alphatest in the shape and inside the
+	 * lit multitextured arm of the selector, so other draws pay nothing. */
 
 	/* Unit 0's environment, read from the UNIT and not from the bound texture:
 	 * GL 1.1 3.8.9 makes it unit state, so binding a different texture must not
@@ -4177,9 +4173,14 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	}
 	else
 	{
+		/* mt_colour's r,g,b,a follow its two texcoord pairs (i is 4) in the
+		 * same claim (the single-claim rule above): added, not tested.
+		 * texbuf2 is read only by shapes with a third record, and among the
+		 * draws that come here that is mt_colour alone. */
 		texbuf = (FLOAT*)v3d_cl_claim_fast(&context->device, sm, sb,
-		                                    count * i * sizeof(float), &backend->frame);
-		texbuf2 = NULL;
+		                                    count * (i + ((ULONG)mt_colour << 2)) * sizeof(float),
+		                                    &backend->frame);
+		texbuf2 = texbuf + (count * i);
 	}
 
 	/* GL_TEXTURE_ENV_MODE for unit 0, set on the texture object by texture.c's
@@ -4661,9 +4662,18 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 			D(("gl_EmitPrimitiveV3D: multitextured, texShaderState2=%08lx texSamplerState2=%08lx\n",
 			   (ULONG)textureShaderStateAddress2, (ULONG)textureSamplerStateAddress2));
 
-			/* No 5th uniform here: only the software-blend variants read one
-			 * (ldunifrf.rf24, right after the two wrtmuc-consumed TMU config
-			 * pairs), and those are gone. The combine shaders stop at four. */
+			/* The combine shaders stop at four. The unlit GL_GREATER pair
+			 * (mt_alphatest) reads alpha_ref and the TLB word next, as the
+			 * alpha-test block further down writes them for every other
+			 * shape. Nothing between here and that block is written for this
+			 * draw (no colour words, no fog), so the stream is the same, and
+			 * a draw that is not multitextured pays no test for it. */
+			if (mt_alphatest)
+			{
+				ULONG* au = (ULONG*)v3d_cl_claim_fast(&context->device, sm, sb, 2 * sizeof(ULONG), &backend->frame);
+				swap_float32_into(&au[0], backend->alpha_ref);
+				au[1] = LE32(0xffffff84u);
+			}
 		}
 		/* The plain textured+flat case dispatches to
 		 * FRAGMENT_TEXTURED_COLORMOD (see frag_code_offset's terminal
@@ -5295,7 +5305,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	                  ((clipspace_combined || real_w_combined) ? 14 :
 	                   (clipspace_multitextured ? 15 :
 	                   ((combined || smooth_alphatest) ? 5 : ((smooth && !multitextured) ? 3 :
-	                    (multitextured ? (mt_colour ? V3D_SHADER_VARIANT_VERTEX_MULTITEXTURE_COLOUR : 11) : 0)))));
+	                    (multitextured ? (mt_colour ? V3D_SLOT(V3D_SHADER_VARIANT_VERTEX_MULTITEXTURE_COLOUR) : 11) : 0)))));
 	/* THE BYTESWAP PAIR IS TESTED ON THE CHAIN'S ANSWER, NOT ALONGSIDE IT.
 	 * Slot 95 swaps exactly the five inputs slot 0 reads, so it may only
 	 * replace slot 0 -- asking the chain first is what guarantees that,
@@ -5358,8 +5368,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	 * nothing below it. */
 	/* MULTITEXTURE FIRST INSIDE THE LIT ARM. A multitextured draw is also
 	 * `textured`, and lit_alphatest does not exclude it, so without this the
-	 * arms below would hand it a single-texture shader. Under GL_GREATER it
-	 * takes the colour alpha-test shader (lit_mt_greater: its varyings and
+	 * arms below would hand it a single-texture shader. Under the alpha test
+	 * with GL_GREATER it takes the colour alpha-test shader (its varyings and
 	 * uniforms are the ones that shader reads); the other compare functions
 	 * draw untested, as for an unlit multitextured draw. */
 	/* THE ENVIRONMENT ARM, ahead of everything: 93/94 for a combined draw and
@@ -5368,7 +5378,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	frag_code_offset = (env_add || env_blend || env_decal)
 	                   ? (combined ? (env_add ? 93 : (env_decal ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_TEXTURED_SMOOTH_ENVDECAL) : 94))
 	                               : (env_add ? 91 : (env_decal ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_TEXTURED_COLORMOD_ENVDECAL) : 92))) :
-	                   lit ? (multitextured ? (lit_mt_greater ? V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER : 86) :
+	                   lit ? (multitextured ? ((lit_alphatest && context->backend.alpha_func == V3D_ALPHAFUNC_GREATER)
+	                                           ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER) : 86) :
 	                          smooth_point ? (textured ? 69 : 67) :
 	                          lit_alphatest ? lit_alphatest_code_offset :
 	                          (textured ? (fog ? 53 : 6) : (fog ? 52 : 4))) :
@@ -5391,15 +5402,18 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	                     * modes reach it. */
 	                    ((fog && multitextured) ?
 	                        (multitex_env == 1 ? 62 : (multitex_env == 2 ? 63 : (multitex_env == 3 ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ADD_FOG) : 61))) :
-	                    /* An unlit multitextured draw with its vertex colour:
-	                     * the lit pair's fragment half reads the colour as
-	                     * varyings, and its GL_GREATER twin tests the alpha. */
-	                    ((mt_colour || mt_alphatest) ?
-	                        (mt_alphatest ? (mt_colour ? V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER
-	                                                   : V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ALPHATEST_GREATER)
-	                                      : 86) :
+	                    /* Inside it, an unlit multitextured draw with its
+	                     * vertex colour (mt_bits): the lit pair's fragment half
+	                     * reads the colour as varyings, and its GL_GREATER twin
+	                     * tests the alpha. A draw that is not multitextured
+	                     * never reads mt_bits. */
 	                    (multitextured ?
-	                        (multitex_env == 1 ? 16 : (multitex_env == 2 ? 17 : (multitex_env == 3 ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ADD) : 12))) :
+	                        (mt_bits ?
+	                            ((mt_bits & D_SR_MTALPHATEST)
+	                                ? ((mt_bits & D_SR_MTCOLOUR) ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_COLOUR_ALPHATEST_GREATER)
+	                                                             : V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ALPHATEST_GREATER))
+	                                : 86) :
+	                        (multitex_env == 1 ? 16 : (multitex_env == 2 ? 17 : (multitex_env == 3 ? V3D_SLOT(V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ADD) : 12)))) :
 	                    /* Combined arm FIRST: it must be tested ahead of both
 	                     * single-feature arms, or the `alphatest` arm below would
 	                     * swallow the case and drop the fog. fog_alphatest_code_offset
@@ -5415,7 +5429,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	                     * than emitting the texel unmodulated -- see the
 	                     * four-word colour feed written for it in the
 	                     * textured uniform block above. */
-	                    (textured ? 20 : 2))))))))))));
+	                    (textured ? 20 : 2)))))))))));
 
 
 	/* The record and its attribute records in ONE claim: a copy of the
@@ -5434,12 +5448,12 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		              (needs_real_w     ? D_SR_NEEDS_REAL_W     : 0) |
 		              (lit              ? D_SR_LIT              : 0) |
 		              (colormaterial    ? D_SR_COLORMATERIAL    : 0) |
-		              ((smooth_untex_alphatest || (lit_alphatest && (!multitextured || lit_mt_greater))) ?
+		              ((smooth_untex_alphatest || (lit_alphatest && (!multitextured ||
+		                 context->backend.alpha_func == V3D_ALPHAFUNC_GREATER))) ?
 		                                  D_SR_SMOOTH_SHAPE_ALPHATEST : 0) |
 		              (direct           ? D_SR_DIRECT           : 0) |
 		              (beswap           ? D_SR_BESWAP           : 0) |
-		              (mt_colour        ? D_SR_MTCOLOUR         : 0) |
-		              (mt_alphatest     ? D_SR_MTALPHATEST      : 0);
+		              mt_bits;
 		/* A lit TEXTURED draw is the third three-record shape, alongside combined
 		 * and smooth_alphatest: position, s/t, normal. Lit untextured has two,
 		 * position and normal, which is the same count as the default arm.
@@ -5448,12 +5462,15 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		 * lit untextured draw, a FOURTH for a lit textured one, which is the only
 		 * shape in the driver that has four. This expression is repeated by the
 		 * rec[] patch below and by d_glShaderState's argument, and all three must
-		 * agree. */
+		 * agree. mt_colour's third record is added, not tested: it excludes the
+		 * other terms (it is unlit and multitextured, combined and
+		 * smooth_alphatest are not). */
 		ULONG nrec   = direct
 		             ? (ULONG)(2 + ((textured && smooth) ? 1 : 0))
 		             : (ULONG)(2
 		                + ((combined || smooth_alphatest || (lit && textured)
-		                    || (lit && colormaterial) || mt_colour) ? 1 : 0)
+		                    || (lit && colormaterial)) ? 1 : 0)
+		                + (ULONG)mt_colour
 		                + ((lit && textured && colormaterial) ? 1 : 0));
 		ULONG nwords = (sizeof(v3d_gl_shader_state_record) +
 		                nrec * sizeof(v3d_gl_shader_state_attribute_record)) / 4;
@@ -5740,7 +5757,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	                ? (ULONG)(2 + ((textured && smooth) ? 1 : 0))
 	                : (ULONG)(2
 	                 + ((combined || smooth_alphatest || (lit && textured)
-	                     || (lit && colormaterial) || mt_colour) ? 1 : 0)
+	                     || (lit && colormaterial)) ? 1 : 0)
+	                 + (ULONG)mt_colour
 	                 + ((lit && textured && colormaterial) ? 1 : 0)));
 
 	/*
@@ -6409,27 +6427,35 @@ static GLboolean d_FlatLit(GLcontext context, GLenum prim, int count)
 	return (n > 0 && d_FlatHw(context, V3D_PRIM_TRIANGLES, batch, n, NULL)) ? GL_TRUE : GL_FALSE;
 }
 
+/* Whether a GL_FLAT draw can need more than the current colour: lit, an array
+ * draw with a colour array, or a block with a glColor inside it
+ * (UpdateCurrentColor: GLBegin clears it, SetCurrentColor sets it,
+ * dl_ReplayBatch sets it for a list batch). Every GL_FLAT call site tests the
+ * shade model and this first, so a block in the current colour -- every world
+ * surface of GLQuake -- pays those tests and nothing else. */
+static inline int d_FlatWanted(GLcontext context)
+{
+	/* CpuLitN: the CPU lights the draw (light.c, light_CpuBegin), with
+	 * Lighting_State off meanwhile; the vertices carry their lit colours. */
+	return context->Lighting_State || context->CpuLitN != 0
+	    || (g_mglv3d_vb_gather != 0 ? (context->ClientState & GLCS_COLOR) != 0
+	                                : context->UpdateCurrentColor != GL_FALSE);
+}
+
 /* A block of prim under GL_FLAT, unlit: drawn with each triangle's provoking
  * colour (d_FlatSplit); lit: d_FlatLit. The current colour's fixed_color is kept: later draws
- * read it. TRUE when it drew the block. */
+ * read it. TRUE when it drew the block. Callers test GL_FLAT and d_FlatWanted. */
 static GLboolean d_FlatDraw(GLcontext context, GLenum prim, int count, UBYTE v3dprim)
 {
 	v3d_u32 keep, f;
 
-	if (context->ShadeModel != GL_FLAT || count < 3)
+	if (count < 3)
 		return GL_FALSE;
 	if (context->Lighting_State)
 		return d_FlatLit(context, prim, count);
-	/* Nothing to look at -- the plain draw, in fixed_color, which
-	 * SetCurrentColor keeps as the current colour: a vertex-array draw
-	 * without a colour array (every vertex gathered in the current colour);
-	 * a polygon whose first vertex has the current colour (a block with no
-	 * glColor after its first vertex, as every world surface of GLQuake); a
-	 * multitextured draw (no colour read). Not while the CPU lights the draw
-	 * (light.c, light_CpuBegin: CpuLitN vertices): the gathered vertices then
-	 * carry their lit colours, and the provoking one's is the face's. */
-	if (g_mglv3d_vb_gather != 0 && !(context->ClientState & GLCS_COLOR) && context->CpuLitN == 0)
-		return GL_FALSE;
+	/* Still the plain draw, in fixed_color, which SetCurrentColor keeps as the
+	 * current colour: a polygon whose first vertex has the current colour (its
+	 * provoking vertex); a multitextured draw (no colour read). */
 	if (prim == GL_POLYGON && d_SameColour(&context->VertexBuffer[0].color, &context->CurrentColor))
 		return GL_FALSE;
 	if (d_Multitextured(context))
@@ -6462,16 +6488,16 @@ static GLboolean d_FlatLocked(GLcontext context, int nverts, const mglv3d_indexe
 	int ntri, t, run;
 
 	/* Lit: each triangle in its third index's lit colour, in the hardware
-	 * (d_FlatLit's reason). A lit draw never takes the direct path. */
-	if (context->ShadeModel == GL_FLAT && context->Lighting_State && !g_mglv3d_direct)
-		return d_FlatHw(context, V3D_PRIM_TRIANGLES, s_seq, nverts, ix);
+	 * (d_FlatLit's reason). A lit draw never takes the direct path. The caller
+	 * tested GL_FLAT, and lighting or a colour array. */
+	if (context->Lighting_State)
+		return g_mglv3d_direct ? GL_FALSE : d_FlatHw(context, V3D_PRIM_TRIANGLES, s_seq, nverts, ix);
 	/* Without a colour array every vertex has the current colour, which the
 	 * flat draw takes anyway: nothing to look at (GLQuake's world surfaces are
 	 * such draws, thousands of triangles a frame -- scanning them cost 5 %).
 	 * Unless the CPU lights the draw (CpuLitN): the vertices then carry their
 	 * lit colours. */
-	if (context->ShadeModel != GL_FLAT || context->Lighting_State || g_mglv3d_direct
-	    || (!(context->ClientState & GLCS_COLOR) && context->CpuLitN == 0) || d_Multitextured(context))
+	if (g_mglv3d_direct || (!(context->ClientState & GLCS_COLOR) && context->CpuLitN == 0) || d_Multitextured(context))
 		return GL_FALSE;
 	ntri = ix->nidx / 3;
 	if (ntri < 1)
@@ -6552,7 +6578,8 @@ void d_DrawTriangles(GLcontext context)
 	count = (d_SeqCount(context) / 3) * 3;
 	D(("d_DrawTriangles: emitting batch of %ld triangles (%ld vertices), hardware clip only\n",
 	   (LONG)(count/3), (LONG)count));
-	if (d_FlatDraw(context, GL_TRIANGLES, count, V3D_PRIM_TRIANGLES))
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context)
+	    && d_FlatDraw(context, GL_TRIANGLES, count, V3D_PRIM_TRIANGLES))
 		return;
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_TRIANGLES, GL_FALSE, count);
 }
@@ -6587,7 +6614,10 @@ void d_DrawTrianglesLocked(GLcontext context, int nidx, GLenum type, const GLvoi
 	ix.nidx    = nidx;
 	ix.first   = first;
 
-	if (d_FlatLocked(context, nverts, &ix))
+	/* d_FlatLocked's two cases: lit, or a colour array. */
+	if (context->ShadeModel == GL_FLAT
+	    && (context->Lighting_State || (context->ClientState & GLCS_COLOR))
+	    && d_FlatLocked(context, nverts, &ix))
 		return;
 	gl_EmitPrimitiveV3DEx(context, s_seq, nverts, V3D_PRIM_TRIANGLES, GL_FALSE, nverts, &ix);
 }
@@ -6786,7 +6816,8 @@ int d_DrawElementsVBO(GLcontext context, GLenum mode, GLsizei count, GLenum type
  * smooth -- one vertex, nothing to interpolate; a line segment its provoking
  * vertex's, the second of the segment (GL 1.1 table 2.8, the closing segment
  * of a loop vertex 0), which is the hardware's last: d_FlatHw. They took the
- * current colour. TRUE when it drew the block.
+ * current colour. TRUE when it drew the block. Callers test GL_FLAT and
+ * d_FlatWanted.
  */
 static GLboolean d_FlatPointsLines(GLcontext context, UBYTE v3dprim, int count)
 {
@@ -6794,7 +6825,7 @@ static GLboolean d_FlatPointsLines(GLcontext context, UBYTE v3dprim, int count)
 	GLenum shade;
 	int i;
 
-	if (context->ShadeModel != GL_FLAT || count < 1)
+	if (count < 1)
 		return GL_FALSE;
 	if (!context->Lighting_State)
 	{
@@ -6839,7 +6870,8 @@ void d_DrawPoints(GLcontext context)
 
 	count = d_SeqCount(context);
 	D(("d_DrawPoints: emitting batch of %ld points\n", (LONG)count));
-	if (d_FlatPointsLines(context, V3D_PRIM_POINTS, count))
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context)
+	    && d_FlatPointsLines(context, V3D_PRIM_POINTS, count))
 		return;
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_POINTS, GL_FALSE, count);
 }
@@ -6873,7 +6905,8 @@ void d_DrawLines(GLcontext context)
 	count = d_SeqCount(context) & ~1;
 	D(("d_DrawLines: emitting batch of %ld unclipped lines (%ld vertices)\n",
 	   (LONG)(count/2), (LONG)count));
-	if (d_FlatPointsLines(context, V3D_PRIM_LINES, count))
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context)
+	    && d_FlatPointsLines(context, V3D_PRIM_LINES, count))
 		return;
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_LINES, GL_FALSE, count);
 }
@@ -7310,7 +7343,8 @@ void d_DrawLineStrip(GLcontext context)
 	d_FrameBegin(context);
 
 	count = d_SeqCount(context);
-	if (d_FlatPointsLines(context, V3D_PRIM_LINESTRIP, count))
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context)
+	    && d_FlatPointsLines(context, V3D_PRIM_LINESTRIP, count))
 		return;
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_LINESTRIP, GL_FALSE, count);
 }
@@ -7340,7 +7374,8 @@ void d_DrawLineLoop(GLcontext context)
 	d_FrameBegin(context);
 
 	count = d_SeqCount(context);
-	if (d_FlatPointsLines(context, V3D_PRIM_LINELOOP, count))
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context)
+	    && d_FlatPointsLines(context, V3D_PRIM_LINELOOP, count))
 		return;
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_LINELOOP, GL_FALSE, count);
 }
@@ -7422,10 +7457,13 @@ void d_DrawTriangleFan(GLcontext context)
 		}
 	}
 
-	prim = g_mglv3d_flat_mode ? (GLenum)g_mglv3d_flat_mode : context->CurrentPrimitive;
-	if ((prim == GL_POLYGON || prim == GL_TRIANGLE_FAN)
-	    && d_FlatDraw(context, prim, count, V3D_PRIM_TRIANGLEFAN))
-		return;
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context))
+	{
+		prim = g_mglv3d_flat_mode ? (GLenum)g_mglv3d_flat_mode : context->CurrentPrimitive;
+		if ((prim == GL_POLYGON || prim == GL_TRIANGLE_FAN)
+		    && d_FlatDraw(context, prim, count, V3D_PRIM_TRIANGLEFAN))
+			return;
+	}
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_TRIANGLEFAN, GL_FALSE, count);
 }
 
@@ -7470,10 +7508,13 @@ void d_DrawTriangleStrip(GLcontext context)
 
 	count = d_SeqCount(context);
 
-	prim = g_mglv3d_flat_mode ? (GLenum)g_mglv3d_flat_mode : context->CurrentPrimitive;
-	if ((prim == GL_TRIANGLE_STRIP || prim == GL_QUAD_STRIP)
-	    && d_FlatDraw(context, prim, count, V3D_PRIM_TRIANGLESTRIP))
-		return;
+	if (context->ShadeModel == GL_FLAT && d_FlatWanted(context))
+	{
+		prim = g_mglv3d_flat_mode ? (GLenum)g_mglv3d_flat_mode : context->CurrentPrimitive;
+		if ((prim == GL_TRIANGLE_STRIP || prim == GL_QUAD_STRIP)
+		    && d_FlatDraw(context, prim, count, V3D_PRIM_TRIANGLESTRIP))
+			return;
+	}
 	gl_EmitPrimitiveV3D(context, s_seq, count, V3D_PRIM_TRIANGLESTRIP, GL_FALSE, count);
 }
 

@@ -14,4 +14,5 @@ unitstest.c builds like bgratest.c (UnitsTest): four texture units and GL_ARB_te
 _crossbar (the extended draw, minigl 31.x); CASE ext|units|combine|board|lit|fogat|old.
 cubetest.c builds like bgratest.c (CubeTest): GL_ARB_texture_cube_map and texgen per unit (GL_REFLECTION_MAP,
 GL_NORMAL_MAP, GL_R) through the extended draw (minigl 31.x); CASE ext|cube|faces|mip|sub|unit1|refl|array|ball|
-matrix|old.
+matrix|old|glu|incomp. Built like BorderTest31 (this repo's 31.x include and libminigl_dispatch.a) it also has
+CASE=param, the cube map's parameters read back through glGetTexParameter* (CubeTest31; needs stage A's library).

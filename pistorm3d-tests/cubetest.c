@@ -41,6 +41,18 @@
  *   matrix  unit 0's texture matrix on a cube map's s,t,r (a turn, a move)
  *   old     the variant path afterwards: GLBench's tnl.texgen.sphere (unit 0,
  *           GL_SPHERE_MAP) and a plain 2D draw
+ *   glu     gluBuild2DMipmaps once a face (GL 1.3's idiom): a 1-texel checker,
+ *           each face its colour; level 0 magnified (a black and a coloured
+ *           texel), level 2 minified (the checker's average, half the colour)
+ *   incomp  a cube map enabled but incomplete (five faces) over an enabled 2D
+ *           texture: the unit acts as disabled (the primary colour), alone and
+ *           beside a 2D texture on unit 1 -- never the unit's 2D texture
+ *   param   (CubeTest31 only: built against a 31.x header with the
+ *           glGetTexParameter* slots, which needs stage A's library too)
+ *           glTexParameteri/fv on GL_TEXTURE_CUBE_MAP read back with
+ *           glGetTexParameteriv/fv: GL_TEXTURE_WRAP_R (default GL_REPEAT,
+ *           GL_CLAMP_TO_EDGE, GL_CLAMP), the filters, the border colour and the
+ *           maximum anisotropy on a cube map; a 2D texture's WRAP_R GL_REPEAT
  *
  * Wanted values come from GL 1.3 (2.10.4 for texgen, 3.8.6 table 3.21 for the
  * face and its s,t), worked out beside each check.
@@ -50,7 +62,12 @@
  *     -Wno-unused-function -I$MGLSDK/minigl-shared-library/include -I$P96 cubetest.c \
  *     -L$MGLSDK/lib -lminigl -lm -lamiga -o CubeTest
  *
- * Usage: CubeTest [CASE ext|cube|faces|mip|sub|unit1|refl|array|ball|matrix|old ...]
+ * CubeTest31: the same source against this repo's 31.x include directory and
+ * the client import library (libminigl_dispatch.a), as BorderTest31:
+ *   m68k-amigaos-gcc ... -I<repo>/minigl-shared-library/include -I$P96 cubetest.c \
+ *     -L<build> -lminigl_dispatch -lm -lamiga -o CubeTest31
+ *
+ * Usage: CubeTest [CASE ext|cube|faces|mip|sub|unit1|refl|array|ball|matrix|old|glu|incomp|param ...]
  */
 #include <stdio.h>
 #include <math.h>
@@ -97,7 +114,7 @@
 #define T_OP0_RGB             0x8590
 #define T_TEXTURE             0x1702
 
-const char ver[] = "$VER: CubeTest 1.0 (8.12.2026)";
+const char ver[] = "$VER: CubeTest 1.1 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -1340,6 +1357,199 @@ static void OldCases(void)
     Reset();
 }
 
+/* ---- glu: gluBuild2DMipmaps once a face ------------------------------------------ */
+
+static void GluCases(void)
+{
+    static GLubyte px[64 * 64 * 3];
+    GLuint t = 0;
+    int f, x, y;
+    float d[4][3], c[3];
+    char what[96];
+
+    Reset();
+    Begin(0.0f, 0.0f, 0.0f);
+    glGenTextures(1, &t);
+    glBindTexture(T_CUBE_MAP, t);
+    glTexParameteri(T_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(T_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (f = 0; f < 6; f++)
+    {
+        for (y = 0; y < 64; y++)
+            for (x = 0; x < 64; x++)
+            {
+                int on = ((x ^ y) & 1);
+                GLubyte *p = &px[(y * 64 + x) * 3];
+
+                p[0] = (GLubyte) (on ? B8(face_col[f][0]) : 0);
+                p[1] = (GLubyte) (on ? B8(face_col[f][1]) : 0);
+                p[2] = (GLubyte) (on ? B8(face_col[f][2]) : 0);
+            }
+        sprintf(what, "gluBuild2DMipmaps(%s, 64 x 64 GL_RGB): 0", face_name[f]);
+        WantInt(what, (LONG) gluBuild2DMipmaps((GLenum) (T_CUBE_POS_X + f), GL_RGB, 64, 64, GL_RGB, GL_UNSIGNED_BYTE, px), 0);
+    }
+    WantInt("  no GL error", (LONG) glGetError(), GL_NO_ERROR);
+    glEnable(T_CUBE_MAP);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    for (f = 0; f < 6; f++)
+    {
+        float x0 = (float) (f * 21);
+
+        /* level 0: one texel each, (11, 20) coloured and (10, 20) black */
+        DirFor(f, 11.5f / 64.0f, 20.5f / 64.0f, c);
+        DirQuad(x0, 4.0f, x0 + 8.0f, 12.0f, c);
+        DirFor(f, 10.5f / 64.0f, 20.5f / 64.0f, c);
+        DirQuad(x0 + 10.0f, 4.0f, x0 + 18.0f, 12.0f, c);
+        /* minified 4.6x: level 2, the checker's average */
+        DirFor(f, 0.0f, 0.0f, d[0]); DirFor(f, 1.0f, 0.0f, d[1]);
+        DirFor(f, 1.0f, 1.0f, d[2]); DirFor(f, 0.0f, 1.0f, d[3]);
+        glBegin(GL_QUADS);
+        glTexCoord4f(d[0][0], d[0][1], d[0][2], 1.0f); glVertex2f(x0, 20.0f);
+        glTexCoord4f(d[1][0], d[1][1], d[1][2], 1.0f); glVertex2f(x0 + 14.0f, 20.0f);
+        glTexCoord4f(d[2][0], d[2][1], d[2][2], 1.0f); glVertex2f(x0 + 14.0f, 34.0f);
+        glTexCoord4f(d[3][0], d[3][1], d[3][2], 1.0f); glVertex2f(x0, 34.0f);
+        glEnd();
+    }
+    Show();
+    for (f = 0; f < 6; f++)
+    {
+        sprintf(what, "gluBuild2DMipmaps %s level 0: texel (11,20) coloured", face_name[f]);
+        Want(what, f * 21 + 4, 8, face_col[f][0], face_col[f][1], face_col[f][2]);
+        sprintf(what, "  texel (10,20) black");
+        Want(what, f * 21 + 14, 8, 0.0f, 0.0f, 0.0f);
+        sprintf(what, "  minified: level 2, half the colour");
+        Want(what, f * 21 + 7, 27, face_col[f][0] * 0.5f, face_col[f][1] * 0.5f, face_col[f][2] * 0.5f);
+    }
+    glDisable(T_CUBE_MAP);
+    glDeleteTextures(1, &t);
+    Reset();
+}
+
+/* ---- incomp: an incomplete cube map over an enabled 2D texture -------------------- */
+
+static void IncompCases(void)
+{
+    static GLubyte blue[8 * 8 * 3];
+    GLuint t5 = 0, solid, solid1;
+    float d[3];
+    int k;
+
+    /* the cube map's faces (.5, .5, 1) */
+    for (k = 0; k < 8 * 8; k++)
+    {
+        blue[k * 3] = 128;
+        blue[k * 3 + 1] = 128;
+        blue[k * 3 + 2] = 255;
+    }
+    Reset();
+    Begin(0.0f, 0.0f, 0.0f);
+    glActiveTextureARB(T_TEX0 + 1);
+    solid1 = Solid2D(0.5f, 1.0f, 1.0f);
+    glActiveTextureARB(T_TEX0);
+    solid = Solid2D(0.8f, 0.6f, 0.4f);
+    glGenTextures(1, &t5);
+    glBindTexture(T_CUBE_MAP, t5);
+    glTexParameteri(T_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    for (k = 0; k < 5; k++)
+        glTexImage2D((GLenum) (T_CUBE_POS_X + k), 0, GL_RGB, 8, 8, 0, GL_RGB, GL_UNSIGNED_BYTE, blue);
+    /* unit 0: the 2D texture enabled and bound, the five-face cube map too */
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, solid);
+    glEnable(T_CUBE_MAP);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor4f(0.2f, 0.4f, 0.6f, 1.0f);
+    DirFor(4, 0.5f, 0.5f, d);
+    DirQuad(2.0f, 2.0f, 14.0f, 14.0f, d);
+    /* and unit 1 a 2D texture of its own, GL_MODULATE */
+    glActiveTextureARB(T_TEX0 + 1);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, solid1);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glActiveTextureARB(T_TEX0);
+    glBegin(GL_QUADS);
+    glTexCoord4f(d[0], d[1], d[2], 1.0f);
+    glMultiTexCoord2fARB(T_TEX0 + 1, 0.5f, 0.5f);
+    glVertex2f(18.0f, 2.0f);
+    glVertex2f(30.0f, 2.0f);
+    glVertex2f(30.0f, 14.0f);
+    glVertex2f(18.0f, 14.0f);
+    glEnd();
+    glActiveTextureARB(T_TEX0 + 1);
+    glDisable(GL_TEXTURE_2D);
+    glActiveTextureARB(T_TEX0);
+    /* the sixth face: complete, the cube map -- still not the 2D */
+    glTexImage2D((GLenum) (T_CUBE_POS_X + 5), 0, GL_RGB, 8, 8, 0, GL_RGB, GL_UNSIGNED_BYTE, blue);
+    DirQuad(34.0f, 2.0f, 46.0f, 14.0f, d);
+    glDisable(T_CUBE_MAP);
+    /* the cube map off: the 2D texture */
+    DirQuad(50.0f, 2.0f, 62.0f, 14.0f, d);
+    WantInt("incomplete cube map draws: no error", (LONG) glGetError(), GL_NO_ERROR);
+    Show();
+    Want("cube map incomplete over a 2D texture: unit off, the primary", 8, 8, 0.2f, 0.4f, 0.6f);
+    Want("  with unit 1's 2D texture: primary x unit 1", 24, 8, 0.1f, 0.4f, 0.6f);
+    Want("  the sixth face given: the cube map x primary", 40, 8, 0.1f, 0.2f, 0.6f);
+    Want("  the cube map off: the 2D texture x primary", 56, 8, 0.16f, 0.24f, 0.24f);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glDeleteTextures(1, &t5);
+    glDeleteTextures(1, &solid);
+    glDeleteTextures(1, &solid1);
+    Reset();
+}
+
+/* ---- param: the cube map's parameters read back (31.x header only) --------------- */
+
+#ifdef glGetTexParameteriv
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#define T_WRAP_R              0x8072
+#define T_BORDER_COLOR        0x1004
+#define T_MAX_ANISO           0x84FE
+static void ParamCases(void)
+{
+    GLuint c = 0, t2 = 0;
+    GLint v[4];
+    GLfloat fv[4];
+    static const GLfloat bc[4] = { 0.25f, 0.5f, 0.75f, 1.0f };
+
+    Reset();
+    glGenTextures(1, &c);
+    glBindTexture(T_CUBE_MAP, c);
+    v[0] = -1;
+    glGetTexParameteriv(T_CUBE_MAP, T_WRAP_R, v);
+    WantInt("cube map GL_TEXTURE_WRAP_R default: GL_REPEAT", (LONG) v[0], GL_REPEAT);
+    glTexParameteri(T_CUBE_MAP, T_WRAP_R, GL_CLAMP_TO_EDGE);
+    glGetTexParameteriv(T_CUBE_MAP, T_WRAP_R, v);
+    WantInt("  set GL_CLAMP_TO_EDGE, read back", (LONG) v[0], GL_CLAMP_TO_EDGE);
+    glTexParameteri(T_CUBE_MAP, T_WRAP_R, GL_CLAMP);
+    glGetTexParameteriv(T_CUBE_MAP, T_WRAP_R, v);
+    WantInt("  set GL_CLAMP, read back", (LONG) v[0], GL_CLAMP);
+    glTexParameteri(T_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glGetTexParameteriv(T_CUBE_MAP, GL_TEXTURE_WRAP_S, v);
+    WantInt("cube map GL_TEXTURE_WRAP_S GL_CLAMP_TO_EDGE", (LONG) v[0], GL_CLAMP_TO_EDGE);
+    glTexParameteri(T_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glGetTexParameteriv(T_CUBE_MAP, GL_TEXTURE_MIN_FILTER, v);
+    WantInt("cube map GL_TEXTURE_MIN_FILTER GL_LINEAR", (LONG) v[0], GL_LINEAR);
+    glTexParameterfv(T_CUBE_MAP, T_BORDER_COLOR, (GLfloat *) bc);
+    glGetTexParameterfv(T_CUBE_MAP, T_BORDER_COLOR, fv);
+    WantInt("cube map border colour g x 1000", (LONG) (fv[1] * 1000.0f + 0.5f), 502);
+    glTexParameteri(T_CUBE_MAP, T_MAX_ANISO, 8);
+    glGetTexParameteriv(T_CUBE_MAP, T_MAX_ANISO, v);
+    WantInt("cube map GL_TEXTURE_MAX_ANISOTROPY_EXT 8", (LONG) v[0], 8);
+    WantInt("  no error", (LONG) glGetError(), GL_NO_ERROR);
+    glGenTextures(1, &t2);
+    glBindTexture(GL_TEXTURE_2D, t2);
+    glGetTexParameteriv(GL_TEXTURE_2D, T_WRAP_R, v);
+    WantInt("a 2D texture's GL_TEXTURE_WRAP_R: GL_REPEAT", (LONG) v[0], GL_REPEAT);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, v);
+    WantInt("  its min filter untouched by the cube map's (GL_NEAREST)", (LONG) v[0], GL_NEAREST);
+    WantInt("  no error", (LONG) glGetError(), GL_NO_ERROR);
+    glDeleteTextures(1, &c);
+    glDeleteTextures(1, &t2);
+    Reset();
+}
+#endif
+
 static void Run(void)
 {
     if (Selected("ext"))
@@ -1364,6 +1574,14 @@ static void Run(void)
         MatrixCases();
     if (Selected("old"))
         OldCases();
+    if (Selected("glu"))
+        GluCases();
+    if (Selected("incomp"))
+        IncompCases();
+#ifdef glGetTexParameteriv
+    if (Selected("param"))
+        ParamCases();
+#endif
 }
 
 int main(void)

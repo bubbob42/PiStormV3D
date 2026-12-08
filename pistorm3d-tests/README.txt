@@ -1,4 +1,4 @@
-PiStorm3D test programs (not for merging): BGRATest, NPOTMap, DLQuads, BorderTest, UnitsTest.
+PiStorm3D test programs (not for merging): BGRATest, NPOTMap, DLQuads, BorderTest, UnitsTest, CubeTest.
 Build each like the other PiStorm3D tests, against the MiniGL 29.1 SDK headers and link library:
   m68k-amigaos-gcc -std=gnu99 -noixemul -m68020 -m68881 -O2 -Wall -Wno-pointer-sign -Wno-unused-function \
     -I$MGLSDK/minigl-shared-library/include -I$P96 bgratest.c -L$MGLSDK/lib -lminigl -lm -lamiga -o BGRATest
@@ -12,3 +12,6 @@ its import library instead (like p3d31.c), it also has CASE=colour: a border col
 glTexParameterfv/iv and the glGetTexParameter* queries, dispatch slots 233-236 (BorderTest31).
 unitstest.c builds like bgratest.c (UnitsTest): four texture units and GL_ARB_texture_env_combine/_dot3/
 _crossbar (the extended draw, minigl 31.x); CASE ext|units|combine|board|lit|fogat|old.
+cubetest.c builds like bgratest.c (CubeTest): GL_ARB_texture_cube_map and texgen per unit (GL_REFLECTION_MAP,
+GL_NORMAL_MAP, GL_R) through the extended draw (minigl 31.x); CASE ext|cube|faces|mip|sub|unit1|refl|array|ball|
+matrix|old.

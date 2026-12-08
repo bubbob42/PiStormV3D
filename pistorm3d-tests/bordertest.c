@@ -74,7 +74,7 @@
 #define GL_BGRA                             0x80E1
 #endif
 
-const char ver[] = "$VER: BorderTest 1.0 (8.12.2026)";
+const char ver[] = "$VER: BorderTest 1.1 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -730,8 +730,12 @@ static void AnisoCases(void)
     FloorDraw();
     ani = Level100(64, 4);
     WantTrue("floor row 4: anisotropy 16 a level or more below 1", (BOOL) (ani <= iso - 100), ani, iso);
-    /* at row 33 the footprint is square, 2 texels a pixel both ways:
-     * lambda 1, and the same level with anisotropy */
+    /* at row 33 the footprint is NEARLY square, 2 texels a pixel across and
+     * ~1.995 down: lambda 1. With anisotropy the EXT spec's own formula,
+     * N = ceil(Pmax / Pmin) samples and lambda' = log2(Pmax / N), already
+     * takes N = 2 for a ratio of 1.0025: up to a level lower, never higher
+     * (the V3D measured level 0 here, and level 1 on the exact square
+     * above). */
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1);
     FloorDraw();
     iso = Level100(64, 33);
@@ -739,7 +743,7 @@ static void AnisoCases(void)
     FloorDraw();
     ani = Level100(64, 33);
     WantTrue("floor row 33 (square): level 1 x 100, anisotropy 1", (BOOL) (Diff(iso, 100) <= 25), iso, 100);
-    WantTrue("floor row 33 (square): anisotropy 16 the same level", (BOOL) (Diff(ani, iso) <= 15), ani, iso);
+    WantTrue("floor row 33 (near square): anisotropy 16 at most a level lower", (BOOL) (ani <= iso + 15 && ani >= iso - 115), ani, iso);
 
     WantInt("aniso: no GL error", (LONG) glGetError(), GL_NO_ERROR);
     glDeleteTextures(1, &t);

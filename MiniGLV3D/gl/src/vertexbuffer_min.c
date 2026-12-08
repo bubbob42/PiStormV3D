@@ -80,10 +80,6 @@ extern GLboolean dl_RecordNormal(GLcontext context, GLfloat x, GLfloat y, GLfloa
  * first_own, the vertices that take the colour current at a list's execution. */
 int g_mglv3d_first_colour_vertex = 0;
 
-/* The normal slot current at glBegin: a block's vertices before its first
- * glNormal reference it (dl_CaptureBatch's norm_prefix). */
-int g_mglv3d_block_normal0 = 0;
-
 void GLBegin(GLcontext context, GLenum mode)
 {
 	context->CurrentTexQValid = GL_FALSE;
@@ -96,7 +92,6 @@ void GLBegin(GLcontext context, GLenum mode)
 	 * callers (see GLVertex4f). */
 	context->CurTexQ0 = 1.0f;
 	context->VertexBufferPointer = 0;
-	g_mglv3d_block_normal0 = (int)context->NormalBufferPointer;
 	/* No vertex in the block yet, so none carries a real w or q. */
 	context->VBRealW = GL_FALSE;
 	/* Reset per glBegin/glEnd sequence; see context.h's comment on
@@ -441,22 +436,8 @@ static inline GLfloat vb_ClampUnit(GLfloat v)
 	return v;
 }
 
-static inline void SetCurrentColor(GLcontext context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+static inline void SetCurrentColorBody(GLcontext context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
-	/* Only while a list is compiled, so every other glColor pays one test
-	 * (GLBench state.color): outside a block it is recorded, inside one
-	 * the first glColor marks where the block's own colours begin. */
-	if (g_mglv3d_dl_record)
-	{
-		if (context->CurrentPrimitive == GL_BASE)
-		{
-			if (dl_RecordColour(context, red, green, blue, alpha))
-				return;
-		}
-		else if (!context->UpdateCurrentColor)
-			g_mglv3d_first_colour_vertex = (int)context->VertexBufferPointer;
-	}
-
 	red   = vb_ClampUnit(red);
 	green = vb_ClampUnit(green);
 	blue  = vb_ClampUnit(blue);
@@ -473,6 +454,35 @@ static inline void SetCurrentColor(GLcontext context, GLfloat red, GLfloat green
 		| ((v3d_u32)(blue  * 255.0f) << 16)
 		| ((v3d_u32)(green * 255.0f) << 8)
 		|  (v3d_u32)(red   * 255.0f);
+}
+
+/* A glColor while a list is compiled: outside a block it is recorded (and
+ * under GL_COMPILE not run); inside one the first glColor marks where the
+ * block's own colours begin (dl_CaptureBatch's first_own). Out of line and
+ * doing the whole call, so SetCurrentColor returns straight after it: no
+ * value has to live across a call there, and every other glColor keeps the
+ * registers it had before lists recorded anything (GLBench state.color). */
+static __attribute__((noinline)) void SetCurrentColorListed(GLcontext context, GLfloat red, GLfloat green,
+                                                            GLfloat blue, GLfloat alpha)
+{
+	if (context->CurrentPrimitive == GL_BASE)
+	{
+		if (dl_RecordColour(context, red, green, blue, alpha))
+			return;
+	}
+	else if (!context->UpdateCurrentColor)
+		g_mglv3d_first_colour_vertex = (int)context->VertexBufferPointer;
+	SetCurrentColorBody(context, red, green, blue, alpha);
+}
+
+static inline void SetCurrentColor(GLcontext context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+{
+	if (g_mglv3d_dl_record)
+	{
+		SetCurrentColorListed(context, red, green, blue, alpha);
+		return;
+	}
+	SetCurrentColorBody(context, red, green, blue, alpha);
 }
 
 void GLColor4f(GLcontext context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)

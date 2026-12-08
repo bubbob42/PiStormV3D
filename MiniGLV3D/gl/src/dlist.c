@@ -124,12 +124,12 @@ typedef struct
      * current at execution, so the replay re-latches them. 0 for the others. */
     GLuint      first_own;
     /* The same for normals: a block's vertices before its first glNormal take
-     * the normal current at execution, through slot norm_slot of norms, which
-     * the replay sets. Under GL_COMPILE that slot holds whatever was current
-     * while compiling: the glNormal before the block was recorded, not run.
-     * 0 for the others. */
+     * the normal current at execution, through slot 0 of norms (GLBegin moves
+     * the current normal there and starts the block's own at 1), which the
+     * replay sets. Under GL_COMPILE slot 0 holds whatever was current while
+     * compiling: the glNormal before the block was recorded, not run. 0 for
+     * the others. */
     GLuint      norm_prefix;
-    GLubyte     norm_slot;
     /* A state call (op != DL_OP_BLOCK): its values. */
     GLubyte     op;
     GLfloat     v[4];           /* DL_OP_COLOUR r,g,b,a; DL_OP_NORMAL x,y,z */
@@ -169,7 +169,6 @@ extern void GLColor4f(GLcontext context, GLfloat red, GLfloat green, GLfloat blu
 extern void GLNormal3f(GLcontext context, GLfloat x, GLfloat y, GLfloat z);
 extern void GLBindTexture(GLcontext context, GLenum target, GLuint texture);
 extern int  g_mglv3d_first_colour_vertex;   /* vertexbuffer_min.c */
-extern int  g_mglv3d_block_normal0;         /* vertexbuffer_min.c */
 
 /* The context the batches' GPU copies were made for (one context at a time,
  * see the header comment): their blocks are parked or freed through it. */
@@ -592,15 +591,14 @@ GLboolean dl_CaptureBatch(GLcontext context)
             b->colour_agnostic = uniform;
     }
 
-    /* The vertices before the block's first glNormal: they reference the slot
-     * current at glBegin (an index only grows inside a block), see
-     * norm_prefix. An ArrayElement batch gathers its normals afresh. */
-    if (b->elems == NULL && (GLuint)g_mglv3d_block_normal0 < nn)
+    /* The vertices before the block's first glNormal: they reference slot 0
+     * (an index only grows inside a block), see norm_prefix. An ArrayElement
+     * batch gathers its normals afresh. */
+    if (b->elems == NULL)
     {
-        GLuint i, s0 = (GLuint)g_mglv3d_block_normal0;
+        GLuint i;
 
-        b->norm_slot = (GLubyte)s0;
-        for (i = 0; i < nv && b->verts[i].normal == s0; i++)
+        for (i = 0; i < nv && b->verts[i].normal == 0; i++)
             b->norm_prefix++;
     }
 
@@ -736,7 +734,7 @@ static void dl_ReplayBatch(GLcontext context, dl_batch *b)
     /* The prefix's normal: the one current now (norm_prefix). A struct copy,
      * no float arithmetic in GLCallList's frame. */
     if (b->norm_prefix > 0)
-        b->norms[b->norm_slot] = context->NormalBuffer[context->NormalBufferPointer];
+        b->norms[0] = context->NormalBuffer[context->NormalBufferPointer];
 
     /* Straight from the batch's GPU copy when the state allows (draw.c,
      * d_DrawBatchDirect); the gathers below otherwise. The colour a direct

@@ -69,6 +69,17 @@ extern void d_DrawTriangleStrip(GLcontext context);
 extern void d_DrawQuads(GLcontext context);
 extern void d_DrawQuadStrip(GLcontext context);
 
+/* Display lists (dlist.c): while one is compiled, a glColor or glNormal
+ * outside a block records itself; GL_TRUE means GL_COMPILE, not executed. */
+extern int       g_mglv3d_dl_record;
+extern GLboolean dl_RecordColour(GLcontext context, GLfloat r, GLfloat g, GLfloat b, GLfloat a);
+extern GLboolean dl_RecordNormal(GLcontext context, GLfloat x, GLfloat y, GLfloat z);
+
+/* The vertex count of the block being built at its first glColor (set when
+ * UpdateCurrentColor goes from FALSE to TRUE inside a block): dl_CaptureBatch's
+ * first_own, the vertices that take the colour current at a list's execution. */
+int g_mglv3d_first_colour_vertex = 0;
+
 void GLBegin(GLcontext context, GLenum mode)
 {
 	context->CurrentTexQValid = GL_FALSE;
@@ -427,6 +438,14 @@ static inline GLfloat vb_ClampUnit(GLfloat v)
 
 static inline void SetCurrentColor(GLcontext context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
+	if (context->CurrentPrimitive == GL_BASE)
+	{
+		if (g_mglv3d_dl_record && dl_RecordColour(context, red, green, blue, alpha))
+			return;
+	}
+	else if (!context->UpdateCurrentColor)
+		g_mglv3d_first_colour_vertex = (int)context->VertexBufferPointer;
+
 	red   = vb_ClampUnit(red);
 	green = vb_ClampUnit(green);
 	blue  = vb_ClampUnit(blue);
@@ -540,6 +559,8 @@ void GLNormal3f(GLcontext context, GLfloat x, GLfloat y, GLfloat z)
 
 	if (context->CurrentPrimitive == GL_BASE)
 	{
+		if (g_mglv3d_dl_record && dl_RecordNormal(context, x, y, z))
+			return;
 		context->NormalBufferPointer = 1;
 		context->NormalBuffer[1].x = x;
 		context->NormalBuffer[1].y = y;

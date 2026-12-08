@@ -3,8 +3,10 @@
  * a 2x2 texture (red, green, blue, and a half-alpha mix) uploaded as GL_BGRA
  * bytes, GL_BGRA with GL_UNSIGNED_INT_8_8_8_8 and _REV, GL_RGBA with both,
  * and GL_BGR bytes, through glTexImage2D and glTexSubImage2D; each drawn and
- * read back. Then glReadPixels with GL_BGRA and GL_BGR, and a refused
- * combination. A bitmap context on a 128 x 128 bitmap, friend of an 800 x 600
+ * read back; the packed types again under GL_UNPACK_SWAP_BYTES, and GL_BGRA
+ * as floats. Then glReadPixels with GL_BGRA and GL_BGR, two refused
+ * combinations, and GL_SGIS_texture_lod's level and LOD clamps on a 64 x 64
+ * chain (level 0 a one-texel checker, the others one colour each). A bitmap context on a 128 x 128 bitmap, friend of an 800 x 600
  * 32-bit P96 screen.
  *
  * Usage: BGRATest
@@ -30,7 +32,7 @@
 #define TEMPLATE "CASE/M"
 #define S 128
 
-const char ver[] = "$VER: BGRATest 1.0 (8.12.2026)";
+const char ver[] = "$VER: BGRATest 1.1 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -266,6 +268,15 @@ static void LitDefaults(void)
 #define GL_UNSIGNED_INT_8_8_8_8     0x8035
 #define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
 #endif
+#ifndef GL_TEXTURE_MIN_LOD
+#define GL_TEXTURE_MIN_LOD          0x813A
+#define GL_TEXTURE_MAX_LOD          0x813B
+#define GL_TEXTURE_BASE_LEVEL       0x813C
+#define GL_TEXTURE_MAX_LEVEL        0x813D
+#endif
+#ifndef GL_UNPACK_SWAP_BYTES
+#define GL_UNPACK_SWAP_BYTES        0x0CF0
+#endif
 
 /* One 2x2 texture, texels red, green, blue, and (0.5,0.25,0.75) with alpha
  * 0.5, given in `format`/`type`; drawn 1:1 enlarged (each texel 32x32) with
@@ -300,17 +311,23 @@ static void Pack(GLubyte *d, int k, GLenum format, GLenum type)
     }
 }
 
-static void Case(const char *name, GLenum format, GLenum type, int sub)
+/* swap: the texels packed as the other 8-8-8-8 type, uploaded as `type`
+ * under GL_UNPACK_SWAP_BYTES, which reverses each GLuint's bytes. */
+static void CaseS(const char *name, GLenum format, GLenum type, int sub, int swap)
 {
     GLubyte tex[2 * 2 * 4];
     int k, bpp = (format == GL_BGR) ? 3 : 4;
+    GLenum ptype = type;
     GLuint t;
     char what[64];
 
+    if (swap)
+        ptype = (type == GL_UNSIGNED_INT_8_8_8_8) ? GL_UNSIGNED_INT_8_8_8_8_REV : GL_UNSIGNED_INT_8_8_8_8;
     for (k = 0; k < 4; k++)
-        Pack(tex + k * bpp, k, format, type);
+        Pack(tex + k * bpp, k, format, ptype);
     Reset();
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, swap ? GL_TRUE : GL_FALSE);
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     Nearest();
@@ -322,6 +339,7 @@ static void Case(const char *name, GLenum format, GLenum type, int sub)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 2, format, type, tex);
     }
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
     sprintf(what, "%s: no GL error", name);
     WantInt(what, (LONG) glGetError(), GL_NO_ERROR);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
@@ -341,6 +359,166 @@ static void Case(const char *name, GLenum format, GLenum type, int sub)
     }
     glDeleteTextures(1, &t);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    Reset();
+}
+
+static void Case(const char *name, GLenum format, GLenum type, int sub)
+{
+    CaseS(name, format, type, sub, 0);
+}
+
+/* The same texture as GL_BGRA floats: converted to bytes, then uploaded as
+ * GL_BGRA bytes. */
+static void FloatCase(void)
+{
+    GLfloat tex[2 * 2 * 4];
+    GLuint t;
+    int k;
+    char what[64];
+
+    for (k = 0; k < 4; k++)
+    {
+        tex[k * 4 + 0] = want[k][2] / 255.0f;
+        tex[k * 4 + 1] = want[k][1] / 255.0f;
+        tex[k * 4 + 2] = want[k][0] / 255.0f;
+        tex[k * 4 + 3] = want[k][3] / 255.0f;
+    }
+    Reset();
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    Nearest();
+    ClearErrors();
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_BGRA, GL_FLOAT, tex);
+    WantInt("BGRA floats: no GL error", (LONG) glGetError(), GL_NO_ERROR);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    Begin();
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f); glVertex3f(0.0f, 0.0f, 0.0f);
+    glTexCoord2f(1.0f, 0.0f); glVertex3f(64.0f, 0.0f, 0.0f);
+    glTexCoord2f(1.0f, 1.0f); glVertex3f(64.0f, 64.0f, 0.0f);
+    glTexCoord2f(0.0f, 1.0f); glVertex3f(0.0f, 64.0f, 0.0f);
+    glEnd();
+    Show();
+    for (k = 0; k < 4; k++)
+    {
+        sprintf(what, "BGRA floats: texel %d", k);
+        Want(what, (k & 1) * 32 + 16, (k >> 1) * 32 + 16, want[k][0] / 255.0f, want[k][1] / 255.0f, want[k][2] / 255.0f);
+    }
+    glDeleteTextures(1, &t);
+    Reset();
+}
+
+/* --- GL_SGIS_texture_lod: a 64 x 64 chain, level 0 a one-texel black and
+ * white checker, levels 1-6 red, green, blue, yellow, cyan, magenta. */
+static const GLubyte lodcol[7][3] = {
+    { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 }, { 0, 255, 255 }, { 255, 0, 255 }
+};
+
+static GLuint LodTex(void)
+{
+    static GLubyte px[64 * 64 * 4];
+    GLuint t;
+    int l, s, x, y, i;
+
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    for (l = 0, s = 64; s >= 1; l++, s /= 2)
+    {
+        for (y = 0; y < s; y++)
+            for (x = 0; x < s; x++)
+            {
+                i = (y * s + x) * 4;
+                if (l == 0)
+                    px[i] = px[i + 1] = px[i + 2] = (GLubyte) (((x ^ y) & 1) ? 255 : 0);
+                else
+                {
+                    px[i] = lodcol[l][0];
+                    px[i + 1] = lodcol[l][1];
+                    px[i + 2] = lodcol[l][2];
+                }
+                px[i + 3] = 255;
+            }
+        glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA, s, s, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    }
+    return t;
+}
+
+/* The chain drawn at (0,0) as a side x side quad: 64 is lambda 0, 16 is 2. */
+static void LodDraw(int side)
+{
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    Begin();
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f); glVertex3f(0.0f, 0.0f, 0.0f);
+    glTexCoord2f(1.0f, 0.0f); glVertex3f((GLfloat) side, 0.0f, 0.0f);
+    glTexCoord2f(1.0f, 1.0f); glVertex3f((GLfloat) side, (GLfloat) side, 0.0f);
+    glTexCoord2f(0.0f, 1.0f); glVertex3f(0.0f, (GLfloat) side, 0.0f);
+    glEnd();
+    Show();
+}
+
+/* A pixel of level 0 point-sampled: black or white, never the grey a
+ * bilinear sample of the checker gives. */
+static void WantPure(const char *what, LONG x, LONG y)
+{
+    ULONG px = ReadRGB(&rp, x, y);
+    LONG r = (LONG) ((px >> 16) & 0xff), g = (LONG) ((px >> 8) & 0xff), b = (LONG) (px & 0xff);
+    BOOL ok = (BOOL) (Diff(r, g) <= tol && Diff(g, b) <= tol && (r <= tol || r >= 255 - tol));
+
+    Count(ok);
+    Printf("%s %-52s got %3ld %3ld %3ld  want 0 or 255\n", (LONG) (ok ? "PASS" : "FAIL"), (LONG) what, r, g, b);
+}
+
+static void LodCases(void)
+{
+    GLuint t;
+
+    Reset();
+    t = LodTex();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    ClearErrors();
+
+    /* the chain as it is: lambda 2 is level 2 */
+    LodDraw(16);
+    Want("lod: 16x16, lambda 2: level 2 (green)", 8, 8, 0.0f, 1.0f, 0.0f);
+
+    /* GL_TEXTURE_MAX_LEVEL 0: still minified, so GL_NEAREST from level 0,
+     * not the GL_LINEAR mag filter */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    LodDraw(16);
+    WantPure("lod: MAX_LEVEL 0, minified: level 0 point-sampled", 5, 5);
+    WantPure("lod: MAX_LEVEL 0, minified: level 0 point-sampled", 10, 6);
+
+    /* MAX_LEVEL 1, MIN_LOD 3: lambda 3, but no level past 1 */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, 3);
+    LodDraw(64);
+    Want("lod: MAX_LEVEL 1, MIN_LOD 3: level 1 (red)", 32, 32, 1.0f, 0.0f, 0.0f);
+
+    /* MAX_LEVEL back, MIN_LOD 3: level 3 */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+    LodDraw(64);
+    Want("lod: MIN_LOD 3: level 3 (blue)", 32, 32, 0.0f, 0.0f, 1.0f);
+
+    /* MIN_LOD 0, MAX_LOD 1, lambda 2: level 1 */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 1);
+    LodDraw(16);
+    Want("lod: MAX_LOD 1, lambda 2: level 1 (red)", 8, 8, 1.0f, 0.0f, 0.0f);
+
+    /* BASE_LEVEL 2, drawn at level 2's own size: GL takes lambda from the
+     * base level, so 0 -- level 2 itself (from level 0's size it would be
+     * 2, and level 4 yellow) */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, 1000);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
+    LodDraw(16);
+    Want("lod: BASE_LEVEL 2, drawn at its size: level 2 (green)", 8, 8, 0.0f, 1.0f, 0.0f);
+
+    WantInt("lod: no GL error", (LONG) glGetError(), GL_NO_ERROR);
+    glDeleteTextures(1, &t);
     Reset();
 }
 
@@ -395,6 +573,9 @@ static void Run(void)
     Case("BGR bytes", GL_BGR, GL_UNSIGNED_BYTE, 0);
     Case("BGRA 8_8_8_8_REV, TexSubImage", GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, 1);
     Case("BGR, TexSubImage", GL_BGR, GL_UNSIGNED_BYTE, 1);
+    CaseS("RGBA 8_8_8_8, swapped", GL_RGBA, GL_UNSIGNED_INT_8_8_8_8, 0, 1);
+    CaseS("BGRA 8_8_8_8_REV, swapped, TexSubImage", GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, 1, 1);
+    FloatCase();
     ClearErrors();
     {
         GLubyte one[4] = { 0, 0, 0, 0 };
@@ -404,9 +585,12 @@ static void Run(void)
         glBindTexture(GL_TEXTURE_2D, t);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_BGRA, MGL_UNSIGNED_SHORT_5_6_5, one);
         WantInt("BGRA with a packed 16-bit type: GL_INVALID_ENUM", (LONG) glGetError(), GL_INVALID_ENUM);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGB, GL_UNSIGNED_INT_8_8_8_8, one);
+        WantInt("RGB with a packed 8-8-8-8 type: GL_INVALID_OPERATION", (LONG) glGetError(), GL_INVALID_OPERATION);
         glDeleteTextures(1, &t);
     }
     ReadCase();
+    LodCases();
 }
 
 int main(void)

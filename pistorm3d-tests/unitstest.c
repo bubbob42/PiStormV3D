@@ -16,8 +16,11 @@
  *            them; four distinct colours; unit 2 alone; units 0 and 3; each
  *            unit's own coordinates (a black|white texture sampled by the
  *            coordinate of its unit only, and glMultiTexCoord2fARB changing
- *            between the vertices of a block); GL_FLAT; GL_REPLACE, GL_ADD,
- *            GL_BLEND, GL_DECAL and a GL_LUMINANCE texture on unit 2
+ *            between the vertices of a block); GL_FLAT; GL_FLAT with a colour
+ *            a vertex on units 0, 1 and 2 (and on units 0 and 1 with
+ *            GL_COMBINE): each triangle of a block, of a strip and of an array
+ *            draw, and each quad, in its provoking vertex's colour; GL_REPLACE,
+ *            GL_ADD, GL_BLEND, GL_DECAL and a GL_LUMINANCE texture on unit 2
  *   combine  every RGB function (REPLACE, MODULATE, ADD, ADD_SIGNED,
  *            INTERPOLATE, SUBTRACT, DOT3_RGB, DOT3_RGBA) with sources TEXTURE,
  *            PRIMARY_COLOR, CONSTANT, PREVIOUS, TEXTUREn and all four
@@ -34,7 +37,9 @@
  *            the variant path
  *   old      a GLQuake-like two-unit GL_MODULATE draw (the variant path) right,
  *            also after extended draws that changed the blend and cull state;
- *            an array draw and a display list with three units
+ *            an array draw and a display list with three units; a GL_COMPILE
+ *            list that binds textures on units 2 and 3 leaves the bindings it
+ *            found (the next extended draw in them), glCallList binds its own
  *
  * Wanted values are GL 1.3's equations (3.8.13), worked out beside each check.
  *
@@ -93,7 +98,7 @@
 #define GL_ADD                0x0104
 #endif
 
-const char ver[] = "$VER: UnitsTest 1.0 (8.12.2026)";
+const char ver[] = "$VER: UnitsTest 1.1 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -490,6 +495,92 @@ static void ExtCases(void)
 
 /* ---- units ------------------------------------------------------------------------ */
 
+/* Two GL_TRIANGLES at x, y (40 x 40 each, 48 apart) with a colour a vertex:
+ * red, green, BLUE, then blue, red, YELLOW -- the last of each its provoking
+ * vertex, the current colour yellow after it. */
+static void FlatPair(float x, float y)
+{
+    glBegin(GL_TRIANGLES);
+    glColor3f(1.0f, 0.0f, 0.0f); glVertex2f(x, y);
+    glColor3f(0.0f, 1.0f, 0.0f); glVertex2f(x + 40.0f, y);
+    glColor3f(0.0f, 0.0f, 1.0f); glVertex2f(x, y + 40.0f);
+    glColor3f(0.0f, 0.0f, 1.0f); glVertex2f(x + 48.0f, y);
+    glColor3f(1.0f, 0.0f, 0.0f); glVertex2f(x + 88.0f, y);
+    glColor3f(1.0f, 1.0f, 0.0f); glVertex2f(x + 48.0f, y + 40.0f);
+    glEnd();
+}
+
+/* GL_FLAT with a colour a vertex on an extended draw: its program reads the
+ * primary colour, so each primitive takes its provoking vertex's -- with
+ * units 0 and 1 enabled too, which the two-unit shaders (no colour read) made
+ * the flat paths draw in one colour for the block. */
+static void FlatCases(void)
+{
+    static GLfloat va[6 * 2] = { 48, 48, 88, 48, 48, 88,  96, 48, 124, 48, 96, 76 };
+    static GLfloat ca[6 * 4] = { 1, 0, 0, 1,  0, 1, 0, 1,  0, 1, 1, 1,
+                                 0, 1, 0, 1,  0, 0, 1, 1,  1, 0, 0, 1 };
+
+    /* units 0, 1 and 2 in white, GL_MODULATE: the colours as they are */
+    Reset();
+    Begin(0.0f, 0.0f, 0.0f);
+    glShadeModel(GL_FLAT);
+    Unit(0, tW, GL_MODULATE); Unit(1, tW, GL_MODULATE); Unit(2, tW, GL_MODULATE);
+    glActiveTextureARB(T_TEX0);
+    FlatPair(0.0f, 0.0f);
+    /* a strip: (v0 v1 v2) in v2's blue, (v1 v2 v3) in v3's magenta */
+    glBegin(GL_TRIANGLE_STRIP);
+    glColor3f(1.0f, 0.0f, 0.0f); glVertex2f(0.0f, 48.0f);
+    glColor3f(0.0f, 1.0f, 0.0f); glVertex2f(0.0f, 88.0f);
+    glColor3f(0.0f, 0.0f, 1.0f); glVertex2f(40.0f, 48.0f);
+    glColor3f(1.0f, 0.0f, 1.0f); glVertex2f(40.0f, 88.0f);
+    glEnd();
+    /* an array draw with a colour array: cyan, then red */
+    glClientActiveTextureARB(T_TEX0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, va);
+    glColorPointer(4, GL_FLOAT, 0, ca);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    /* quads: magenta, then yellow, both halves */
+    glBegin(GL_QUADS);
+    glColor3f(1.0f, 0.0f, 0.0f); glVertex2f(0.0f, 96.0f);
+    glColor3f(0.0f, 1.0f, 0.0f); glVertex2f(40.0f, 96.0f);
+    glColor3f(0.0f, 0.0f, 1.0f); glVertex2f(40.0f, 128.0f);
+    glColor3f(1.0f, 0.0f, 1.0f); glVertex2f(0.0f, 128.0f);
+    glColor3f(0.0f, 1.0f, 1.0f); glVertex2f(48.0f, 96.0f);
+    glColor3f(1.0f, 0.0f, 0.0f); glVertex2f(88.0f, 96.0f);
+    glColor3f(0.0f, 1.0f, 0.0f); glVertex2f(88.0f, 128.0f);
+    glColor3f(1.0f, 1.0f, 0.0f); glVertex2f(48.0f, 128.0f);
+    glEnd();
+    Show();
+    Want("GL_FLAT units 0-2, triangle 1: its third vertex's blue", 10, 10, 0.0f, 0.0f, 1.0f);
+    Want("GL_FLAT units 0-2, triangle 2: its third vertex's yellow", 58, 10, 1.0f, 1.0f, 0.0f);
+    Want("GL_FLAT units 0-2, strip triangle 1: v2's blue", 8, 56, 0.0f, 0.0f, 1.0f);
+    Want("GL_FLAT units 0-2, strip triangle 2: v3's magenta", 32, 80, 1.0f, 0.0f, 1.0f);
+    Want("GL_FLAT units 0-2, array triangle 1: cyan", 56, 56, 0.0f, 1.0f, 1.0f);
+    Want("GL_FLAT units 0-2, array triangle 2: red", 102, 54, 1.0f, 0.0f, 0.0f);
+    Want("GL_FLAT units 0-2, quad 1, one half: its fourth vertex's magenta", 8, 104, 1.0f, 0.0f, 1.0f);
+    Want("GL_FLAT units 0-2, quad 1, the other half", 32, 120, 1.0f, 0.0f, 1.0f);
+    Want("GL_FLAT units 0-2, quad 2, one half: yellow", 56, 104, 1.0f, 1.0f, 0.0f);
+    Want("GL_FLAT units 0-2, quad 2, the other half", 80, 120, 1.0f, 1.0f, 0.0f);
+
+    /* units 0 and 1 only, unit 1 GL_COMBINE GL_MODULATE(TEXTURE, PREVIOUS):
+     * an extended draw on the two units */
+    Reset();
+    Begin(0.0f, 0.0f, 0.0f);
+    glShadeModel(GL_FLAT);
+    Unit(0, tW, GL_MODULATE); Unit(1, tW, GL_MODULATE);
+    CombRGB(1, GL_MODULATE, T_TEXTURE, GL_SRC_COLOR, T_PREVIOUS, GL_SRC_COLOR, T_CONSTANT, GL_SRC_ALPHA, 1.0f);
+    glActiveTextureARB(T_TEX0);
+    FlatPair(0.0f, 0.0f);
+    Show();
+    Want("GL_FLAT units 0-1 GL_COMBINE, triangle 1: blue", 10, 10, 0.0f, 0.0f, 1.0f);
+    Want("GL_FLAT units 0-1 GL_COMBINE, triangle 2: yellow", 58, 10, 1.0f, 1.0f, 0.0f);
+    Reset();
+}
+
 static void UnitsCases(void)
 {
     /* GLBench tex.units.3 and .4: (1,.5,1) x (.5,1,1) x (1,1,.5) [x 1] = .5 .5 .5 */
@@ -569,6 +660,7 @@ static void UnitsCases(void)
     Square(0.0f, 80.0f, 32.0f, 112.0f, 3);
     Show();
     Want("GL_FLAT, three units: the colour", 16, 96, 1.0f, 0.5f, 0.25f);
+    FlatCases();
 
     /* the GL 1.1 environments on unit 2, after unit 0 GL_MODULATE of (.5,.5,.5) */
     Reset();
@@ -1026,6 +1118,37 @@ static void OldCases(void)
     Want("array draw, units 0 and 2", 12, 92, 0.4f, 0.3f, 0.2f);
     Want("display list, units 0 and 2", 44, 92, 0.4f, 0.3f, 0.2f);
     glDeleteTextures(1, &lm); glDeleteTextures(1, &base);
+
+    /* GL_COMPILE: a glBindTexture in the list runs at once, and glEndList puts
+     * back every unit's binding glNewList found. Units 2 and 3 bound to
+     * (1,1,.5) and (1,.5,1), the list binding (.1,.2,.3) and (.8,.4,.2) there:
+     * the next draw in the first two, (1,.5,.5); after glCallList in the
+     * list's, (.08,.08,.06). The active unit is unit 0 again after it. */
+    Reset();
+    Begin(0.0f, 0.0f, 0.0f);
+    Unit(0, tW, GL_MODULATE); Unit(2, tC2, GL_MODULATE); Unit(3, tC0, GL_MODULATE);
+    glActiveTextureARB(T_TEX0);
+    list = glGenLists(1);
+    glNewList(list, GL_COMPILE);
+    glActiveTextureARB(T_TEX0 + 2);
+    glBindTexture(GL_TEXTURE_2D, tT2);
+    glActiveTextureARB(T_TEX0 + 3);
+    glBindTexture(GL_TEXTURE_2D, tT);
+    glEndList();
+    {
+        GLint active = 0;
+
+        glGetIntegerv(T_ACTIVE, &active);
+        WantInt("GL_COMPILE: the active unit after glEndList", active, T_TEX0);
+    }
+    Square(0.0f, 0.0f, 24.0f, 24.0f, 4);
+    glCallList(list);
+    glActiveTextureARB(T_TEX0);
+    Square(32.0f, 0.0f, 56.0f, 24.0f, 4);
+    glDeleteLists(list, 1);
+    Show();
+    Want("GL_COMPILE binding units 2 and 3: the draw after it in the textures before it", 12, 12, 1.0f, 0.5f, 0.5f);
+    Want("glCallList of it: the list's textures on units 2 and 3", 44, 12, 0.08f, 0.08f, 0.06f);
     Reset();
 }
 

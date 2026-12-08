@@ -768,7 +768,9 @@ int light_NeedsCpu(GLcontext context)
 	 * modelview's 3x3 keeps lengths: an orthogonal 3x3, rows of unit length
 	 * AND at right angles (unit rows alone let a shear through: rows (1,0,0),
 	 * (0.6,0.8,0), (0,0,1) make unit normals 0.79 to 1.58 long). */
-	if (!context->Normalize_State)
+	/* GL_RESCALE_NORMAL counts as GL_NORMALIZE throughout: for the unit
+	 * normals it is meant for, the two give the same normal. */
+	if (!context->Normalize_State && !context->RescaleNormal_State)
 	{
 		#define a(x) (CurrentMV->v[OF_##x])
 		GLfloat r1 = a(11)*a(11) + a(12)*a(12) + a(13)*a(13);
@@ -1194,7 +1196,7 @@ int light_CpuBegin(GLcontext context)
 			N[0] = it[0]*no->x + it[1]*no->y + it[2]*no->z;
 			N[1] = it[3]*no->x + it[4]*no->y + it[5]*no->z;
 			N[2] = it[6]*no->x + it[7]*no->y + it[8]*no->z;
-			if (context->Normalize_State)
+			if (context->Normalize_State || context->RescaleNormal_State)
 			{
 				l = (GLfloat)sqrt((double)(N[0]*N[0] + N[1]*N[1] + N[2]*N[2]));
 				if (l > 0.0f)
@@ -1278,7 +1280,7 @@ int light_CpuBegin(GLcontext context)
 		N[0] = it[0]*no->x + it[1]*no->y + it[2]*no->z;
 		N[1] = it[3]*no->x + it[4]*no->y + it[5]*no->z;
 		N[2] = it[6]*no->x + it[7]*no->y + it[8]*no->z;
-		if (context->Normalize_State)
+		if (context->Normalize_State || context->RescaleNormal_State)
 		{
 			l = (GLfloat)sqrt((double)(N[0]*N[0] + N[1]*N[1] + N[2]*N[2]));
 			if (l > 0.0f)

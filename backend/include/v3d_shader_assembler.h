@@ -483,6 +483,11 @@ enum {
     /* The same alpha test without the colour, for a multitextured draw in
      * white: the colourless shader's four varyings. */
     V3D_SHADER_VARIANT_FRAGMENT_MULTITEXTURE_ALPHATEST_GREATER,
+    /* A lit textured GL_MODULATE draw under GL_SEPARATE_SPECULAR_COLOR: the
+     * lit vertex shader with the specular as three more varyings, and the
+     * smooth textured fragment shader adding them after the texture. */
+    V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SEPSPEC,
+    V3D_SHADER_VARIANT_FRAGMENT_TEXTURED_SMOOTH_SEPSPEC,
 
     /* Counts the entries above: no literal to keep in step, so two appends
      * merged from different changes cannot leave it short. */

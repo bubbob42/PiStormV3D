@@ -772,6 +772,9 @@ static int mgl_QueryState(GLcontext context, GLenum pname, GLfloat *v)
 		case GL_MAX_TEXTURE_UNITS_ARB: v[0] = (GLfloat)MGL_TEXUNITS; return 1;
 		/* A cube map's face is a 2D texture's level 0, the same limit. */
 		case GL_MAX_CUBE_MAP_TEXTURE_SIZE: v[0] = (GLfloat)MGL_MAX_TEXTURE_SIZE; return 1;
+		/* GL_EXT_texture_filter_anisotropic: the sampler's own top step,
+		 * 16x (v3d_texture_emit_state). */
+		case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT: v[0] = 16.0f; return 1;
 		/* The server and client active units (GL_ARB_multitexture). */
 		case GL_ACTIVE_TEXTURE_ARB:
 			v[0] = (GLfloat)(GL_TEXTURE0_ARB + context->ActiveTexture);
@@ -947,7 +950,7 @@ const GLubyte * GLGetString(GLcontext context, GLenum name)
 			 * and its EXT twin (the same values): cube maps on any unit and
 			 * GL_REFLECTION_MAP/GL_NORMAL_MAP texgen, the same way
 			 * (texcube.c). */
-			return (const GLubyte*)"GL_MGL_ARB_multitexture GL_EXT_compiled_vertex_array GL_MGL_packed_pixels GL_EXT_color_table GL_EXT_paletted_texture GL_EXT_shared_texture_palette GL_ARB_vertex_buffer_object GL_EXT_framebuffer_object GL_EXT_texture_env_add GL_SGIS_texture_edge_clamp GL_EXT_texture_edge_clamp GL_EXT_bgra GL_EXT_rescale_normal GL_SGIS_texture_lod GL_EXT_separate_specular_color GL_ARB_texture_env_combine GL_ARB_texture_env_dot3 GL_ARB_texture_env_crossbar GL_ARB_texture_cube_map GL_EXT_texture_cube_map";
+			return (const GLubyte*)"GL_MGL_ARB_multitexture GL_EXT_compiled_vertex_array GL_MGL_packed_pixels GL_EXT_color_table GL_EXT_paletted_texture GL_EXT_shared_texture_palette GL_ARB_vertex_buffer_object GL_EXT_framebuffer_object GL_EXT_texture_env_add GL_SGIS_texture_edge_clamp GL_EXT_texture_edge_clamp GL_EXT_bgra GL_EXT_rescale_normal GL_SGIS_texture_lod GL_EXT_separate_specular_color GL_ARB_texture_border_clamp GL_EXT_texture_filter_anisotropic GL_ARB_texture_env_combine GL_ARB_texture_env_dot3 GL_ARB_texture_env_crossbar GL_ARB_texture_cube_map GL_EXT_texture_cube_map";
 
 		/*
 		 * GL says an unrecognised name is GL_INVALID_ENUM and the return is 0.

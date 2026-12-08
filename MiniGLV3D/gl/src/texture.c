@@ -1120,6 +1120,19 @@ static int tex_BuildPaletteLUT(GLcontext context, int opaque)
 
 static int tex_GLFormatToSrcFmt(GLenum format, GLenum type)
 {
+	/* GL_EXT_bgra, and GL 1.2's packed 32-bit types. A packed GLuint lies in
+	 * memory most significant byte first on the 68k, so GL_BGRA with
+	 * GL_UNSIGNED_INT_8_8_8_8_REV (A in the top byte) is A,R,G,B in memory,
+	 * GL_BGRA with GL_UNSIGNED_INT_8_8_8_8 the same B,G,R,A as GL_BGRA bytes,
+	 * and GL_RGBA with GL_UNSIGNED_INT_8_8_8_8 the same as GL_RGBA bytes. */
+	if (format == GL_BGRA)
+		return (type == GL_UNSIGNED_INT_8_8_8_8_REV) ? V3D_SRCFMT_ARGB8 :
+		       (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_INT_8_8_8_8) ? V3D_SRCFMT_BGRA8 : -1;
+	if (format == GL_BGR)
+		return (type == GL_UNSIGNED_BYTE) ? V3D_SRCFMT_BGR8 : -1;
+	if (format == GL_RGBA && type == GL_UNSIGNED_INT_8_8_8_8_REV)
+		return V3D_SRCFMT_ABGR8;
+
 	if (type == MGL_UNSIGNED_SHORT_5_6_5 || format == MGL_UNSIGNED_SHORT_5_6_5)
 		return V3D_SRCFMT_RGB565;
 	if (type == MGL_UNSIGNED_SHORT_4_4_4_4 || format == MGL_UNSIGNED_SHORT_4_4_4_4)
@@ -1173,7 +1186,8 @@ static int tex_SrcBytesPerPixel(int srcfmt)
 	switch (srcfmt)
 	{
 		case V3D_SRCFMT_RGBA8: case V3D_SRCFMT_ARGB8: return 4;
-		case V3D_SRCFMT_RGB8: return 3;
+		case V3D_SRCFMT_BGRA8: case V3D_SRCFMT_ABGR8: return 4;
+		case V3D_SRCFMT_RGB8: case V3D_SRCFMT_BGR8: return 3;
 		case TEX_SRCFMT_COLOR_INDEX8: return 1; /* one index byte per texel */
 		case V3D_SRCFMT_L8: case V3D_SRCFMT_A8: return 1;
 		default: return 2; /* ARGB4/ARGB1555/RGB565/LA8 */
@@ -1268,6 +1282,7 @@ static int tex_SrcCarriesAlpha(int srcfmt)
 	switch (srcfmt)
 	{
 		case V3D_SRCFMT_RGB8:
+		case V3D_SRCFMT_BGR8:
 		case V3D_SRCFMT_RGB565:
 		case V3D_SRCFMT_L8:
 			return 0;
@@ -1677,7 +1692,9 @@ void GLTexImage2DNoMIP(GLcontext context, GLenum gltarget, GLint level, GLint in
 	 * The packed 16-bit formats may arrive in `format` instead, which
 	 * tex_GLFormatToSrcFmt accepts either way. */
 	if (type != GL_UNSIGNED_BYTE && type != MGL_UNSIGNED_SHORT_5_6_5 && type != MGL_UNSIGNED_SHORT_4_4_4_4
-	    && !(tex_IsWideType(type) && tex_FormatComponents(format) != 0))
+	    && !(tex_IsWideType(type) && tex_FormatComponents(format) != 0)
+	    && !((type == GL_UNSIGNED_INT_8_8_8_8 || type == GL_UNSIGNED_INT_8_8_8_8_REV)
+	         && (format == GL_RGBA || format == GL_BGRA)))
 	{
 		/* GL 1.1: an unknown type, or a type the format cannot take, is
 		 * GL_INVALID_ENUM. */
@@ -1995,7 +2012,9 @@ void GLTexSubImage2DNoMIP(GLcontext context, GLenum target, GLint level, GLint x
 	 * be written into the texture as though it were bytes (the wide types are
 	 * converted first, below). */
 	if (type != GL_UNSIGNED_BYTE && type != MGL_UNSIGNED_SHORT_5_6_5 && type != MGL_UNSIGNED_SHORT_4_4_4_4
-	    && !(tex_IsWideType(type) && tex_FormatComponents(format) != 0))
+	    && !(tex_IsWideType(type) && tex_FormatComponents(format) != 0)
+	    && !((type == GL_UNSIGNED_INT_8_8_8_8 || type == GL_UNSIGNED_INT_8_8_8_8_REV)
+	         && (format == GL_RGBA || format == GL_BGRA)))
 	{
 		GLFlagError(context, 1, GL_INVALID_ENUM);
 		return;

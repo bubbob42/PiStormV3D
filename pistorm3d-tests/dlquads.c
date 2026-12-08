@@ -14,6 +14,12 @@
  *   quads after 2-colour quads  scene 3's list right after an immediate block of
  *                               quads coloured X, blue, X: the list takes X, the
  *                               current colour, not the colour drawn last
+ *   quads, one own colour       one glColor inside the block before its first
+ *                               vertex (flat and smooth): the list keeps that
+ *                               colour, not the current one, and may go direct
+ *                               with it as the fixed colour; a quad drawn after
+ *                               the list without a colour takes the block's
+ *   quad strips, own colour     the same per strip row, a colour per row
  *
  * Usage: DLQuads   (a PASS when no pixel differs)
  */
@@ -37,7 +43,7 @@
 #define TEMPLATE "CASE/M"
 #define S 512
 
-const char ver[] = "$VER: DLQuads 1.1 (7.12.2026)";
+const char ver[] = "$VER: DLQuads 1.2 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -302,16 +308,20 @@ static void VtxN(int gx, int gy)
 }
 
 /* the block: 0 quads, 1 quad strips, 2 quads with their own colours, 3 quad
- * strips with normals; 4 is block 0 drawn after the 2-colour quads (Frame) */
+ * strips with normals, 5 quads with one colour of their own (a glColor before
+ * the first vertex), 6 quad strips with one colour of their own each; 4 is
+ * block 0 drawn after the 2-colour quads (Frame) */
 static void Block(int kind)
 {
     int gx, gy;
 
-    if (kind == 1 || kind == 3)
+    if (kind == 1 || kind == 3 || kind == 6)
     {
         for (gy = 0; gy < GN; gy++)
         {
             glBegin(GL_QUAD_STRIP);
+            if (kind == 6)
+                glColor4f((GLfloat) (gy & 7) / 7.0f, 0.9f, (GLfloat) ((gy >> 3) & 7) / 7.0f, 1.0f);
             for (gx = 0; gx <= GN; gx++)
             {
                 if (kind == 3)
@@ -330,6 +340,8 @@ static void Block(int kind)
         return;
     }
     glBegin(GL_QUADS);
+    if (kind == 5)
+        glColor4f(0.2f, 0.9f, 0.3f, 1.0f);
     for (gx = 0; gx < GN; gx++)
         for (gy = 0; gy < GN; gy++)
         {
@@ -377,6 +389,17 @@ static void Frame(int kind, GLuint list)
         glCallList(list);
     else
         Block(kind == 4 ? 0 : kind);
+    if (kind == 5 || kind == 6)
+    {
+        /* no colour of its own: the current one, which the block's glColor
+         * left (the list records it after the block) */
+        glBegin(GL_QUADS);
+        glVertex3f(8.0f, 8.0f, 5.0f);
+        glVertex3f(8.0f, 40.0f, 5.0f);
+        glVertex3f(40.0f, 40.0f, 5.0f);
+        glVertex3f(40.0f, 8.0f, 5.0f);
+        glEnd();
+    }
     Show();
 }
 
@@ -472,6 +495,9 @@ static void Run(void)
     Case("quads, smooth", 0, GL_SMOOTH);
     Case("quad strips, lit smooth", 3, GL_SMOOTH);
     Case("quads after 2-colour quads", 4, GL_FLAT);
+    Case("quads, one own colour, flat", 5, GL_FLAT);
+    Case("quads, one own colour, smooth", 5, GL_SMOOTH);
+    Case("quad strips, own colour, flat", 6, GL_FLAT);
     glDeleteTextures(1, &s_tex);
 }
 

@@ -1152,13 +1152,14 @@ void v3d_texture_emit_state(V3DDevice* device, V3DContext* context, V3DTexture* 
         /* GL_SGIS_texture_lod's clamps, relative to the base level as the
          * TMU applies them (MESA's min/max_lod): the LOD stays within
          * [MIN_LOD, MAX_LOD]. Its top is also held to the levels there are
-         * (ts->base_level to ts->max_level), as before these clamps -- but
+         * (the base level to the top one, as in ts), as before these clamps -- but
          * never below 1/256 when that range is one level, for the reason the
          * arm below gives: the hardware has to be able to tell minification
          * from magnification. A MIN_LOD past the range lifts the top with it;
          * the level picked is still held to ts->max_level. */
-        int   base = (int)ts->base_level;
-        int   top  = (int)ts->max_level;
+        /* From tex, NOT read back from ts: ts is byte-swapped above by now. */
+        int   base = (tex->base_level < tex->max_level_uploaded) ? tex->base_level : tex->max_level_uploaded;
+        int   top  = (tex->max_level_gl < tex->max_level_uploaded) ? tex->max_level_gl : tex->max_level_uploaded;
         float lo = 0.f;
         float hi = (top > base) ? (float)(top - base) : 1.f / 256.f;
 

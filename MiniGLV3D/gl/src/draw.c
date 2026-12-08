@@ -780,6 +780,12 @@ static const UBYTE g_shader_variant[] =
 	V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_N8,                    /* 123 */
 	V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SEPSPEC,               /* 124 */
 	V3D_SHADER_VARIANT_FRAGMENT_TEXTURED_SMOOTH_SEPSPEC,          /* 125 */
+	V3D_SHADER_VARIANT_VERTEX_LIT_SPOT_N2,                        /* 126 */
+	V3D_SHADER_VARIANT_VERTEX_LIT_SPOT_N4,                        /* 127 */
+	V3D_SHADER_VARIANT_VERTEX_LIT_SPOT_N8,                        /* 128 */
+	V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SPOT_N2,               /* 129 */
+	V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SPOT_N4,               /* 130 */
+	V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SPOT_N8,               /* 131 */
 };
 
 /* EXACTLY ONE ENTRY PER VARIANT, checked by the compiler: a table one short
@@ -2136,6 +2142,10 @@ static int s_lit_excl_said;
 /* A lit textured draw with the secondary colour: three more varyings
  * (GL_EXT_separate_specular_color, the SEPSPEC pair). */
 #define D_SR_SEPSPEC          0x8000UL
+/* A buffer-object draw's colour-material colour: four normalized bytes from the
+ * buffer's unswapped copy (d_DirectArrays), where the gathered draw packs four
+ * floats. Both fill the same four VPM words. */
+#define D_SR_VBOCOL           0x10000UL
 
 /* The lit uniform tail, read in this order by the lit vertex shaders; the
  * stream is positional so the order is the contract, not a convention:
@@ -2155,6 +2165,11 @@ static int s_lit_excl_said;
  * k0 k1 k2 (3), ambient, diffuse and specular products (3 each). */
 #define D_LIT_N_TAIL_FLOATS(n) (26 + 15 * (n))
 #define D_LIT_N_TAIL_BYTES(n)  (D_LIT_N_TAIL_FLOATS(n) * sizeof(float))
+/* The spot tier's tail (a spot light among them): the same 26 words, then 20
+ * a light -- position (3), the spot axis (3), k0 k1 k2, the spot exponent,
+ * the cone word, then the three products. */
+#define D_LIT_S_TAIL_FLOATS(n) (26 + 20 * (n))
+#define D_LIT_S_TAIL_BYTES(n)  (D_LIT_S_TAIL_FLOATS(n) * sizeof(float))
 
 /* GL_COLOR_MATERIAL EXTENDS that tail rather than rearranging it. Every term
  * the vertex colour replaces stays linear in it, so light.c folds each one to
@@ -2202,6 +2217,7 @@ static __attribute__((noinline)) void d_BuildShaderRecord(V3DContext* backend, v
 	GLboolean lit              = (shape & D_SR_LIT)              ? GL_TRUE : GL_FALSE;
 	GLboolean smooth_shape_alphatest = (shape & D_SR_SMOOTH_SHAPE_ALPHATEST) ? GL_TRUE : GL_FALSE;
 	GLboolean colormaterial    = (shape & D_SR_COLORMATERIAL)    ? GL_TRUE : GL_FALSE;
+	GLboolean vbocol           = (shape & D_SR_VBOCOL)           ? GL_TRUE : GL_FALSE;
 	GLboolean mtcolour         = (shape & D_SR_MTCOLOUR)         ? GL_TRUE : GL_FALSE;
 	GLboolean mtalphatest      = (shape & D_SR_MTALPHATEST)      ? GL_TRUE : GL_FALSE;
 	GLboolean sepspec          = (shape & D_SR_SEPSPEC)          ? GL_TRUE : GL_FALSE;
@@ -2506,8 +2522,12 @@ static __attribute__((noinline)) void d_BuildShaderRecord(V3DContext* backend, v
 		/* Lit UNTEXTURED with colour material: texbuf is the normal and texbuf2
 		 * is the COLOUR, four components. This shape leaves texbuf2 free, so it
 		 * still has three records and needs no fourth. */
-		glShaderStateAttributeRecord(backend, texbuf2, FALSE, FALSE, FALSE, v3d_VEC_4,
-		                              v3d_ATTRIBUTE_FLOAT, 4, 0, 0, (4 * sizeof(float)), 0xFFFFFF);
+		if (vbocol)
+			glShaderStateAttributeRecord(backend, texbuf2, FALSE, TRUE, FALSE, v3d_VEC_4,
+			                              v3d_ATTRIBUTE_BYTE, 4, 0, 0, 0, 0xFFFFFF);
+		else
+			glShaderStateAttributeRecord(backend, texbuf2, FALSE, FALSE, FALSE, v3d_VEC_4,
+			                              v3d_ATTRIBUTE_FLOAT, 4, 0, 0, (4 * sizeof(float)), 0xFFFFFF);
 	}
 	else if (combined || smooth_alphatest)
 	{
@@ -2528,8 +2548,12 @@ static __attribute__((noinline)) void d_BuildShaderRecord(V3DContext* backend, v
 	 * normal inputs keep the indices they already had. */
 	if (lit && textured && colormaterial)
 	{
-		glShaderStateAttributeRecord(backend, colbuf, FALSE, FALSE, FALSE, v3d_VEC_4,
-		                              v3d_ATTRIBUTE_FLOAT, 4, 0, 0, (4 * sizeof(float)), 0xFFFFFF);
+		if (vbocol)
+			glShaderStateAttributeRecord(backend, colbuf, FALSE, TRUE, FALSE, v3d_VEC_4,
+			                              v3d_ATTRIBUTE_BYTE, 4, 0, 0, 0, 0xFFFFFF);
+		else
+			glShaderStateAttributeRecord(backend, colbuf, FALSE, FALSE, FALSE, v3d_VEC_4,
+			                              v3d_ATTRIBUTE_FLOAT, 4, 0, 0, (4 * sizeof(float)), 0xFFFFFF);
 	}
 
 	backend->current_buf = saved_buf;
@@ -2588,7 +2612,7 @@ typedef struct
 	ULONG   serial, fpcr, sx, sy, sz, az;
 	ULONG   vu, cu;
 	ULONG   light_serial, light_mask;
-	int     clip, lit, lit_n, valid;
+	int     clip, lit, lit_n, lit_spot, valid;
 } d_vu_memo;
 
 /* The ClipWindow rectangle and the viewport UWORDs: pure functions of these
@@ -2794,6 +2818,15 @@ typedef struct
 {
 	FLOAT *pos, *norm, *tex;
 	ULONG  pos_stride, norm_stride, tex_stride;
+	/* An unlit smooth draw: the direct path's records (D_SR_DIRECT), the
+	 * colour four bytes a vertex from the buffer's unswapped copy, or the
+	 * current colour at stride 0 when col is NULL. */
+	int    colour;
+	UBYTE *col;
+	ULONG  col_stride;
+	/* A lit GL_COLOR_MATERIAL draw: col (never NULL here) is the tracked
+	 * colour, the record a byte one (D_SR_VBOCOL). */
+	int    cm;
 	ULONG  max_index;               /* the highest vertex every record can read */
 	ULONG  nidx;                    /* indexed: the index count, else 0 */
 	ULONG  idx_base, idx_size, idx_offset;
@@ -2805,20 +2838,25 @@ static d_vbo_draw *s_vbo = NULL;
 /*
  * THE MULTI-LIGHT TIER of a lit draw: 0 keeps the one-light shaders, 2, 4 or 8
  * takes the multi-light shader that holds every enabled light (the unused
- * slots are padded, see the tail writer).
+ * slots are padded, see the tail writer). *spot says which of the two sets:
+ * set when any enabled light is a spot (cutoff other than 180), so the draw
+ * takes the spot twins, whose light block also works out GL's spot factor;
+ * clear, the plain multi-light shaders, exactly as before there were twins.
  *
- * 0 when at most one light is on and it has no distance attenuation -- a
- * directional light never has any, GL ignores the factors at w = 0 -- so every
- * such draw renders exactly as before. Also 0, as before, for a spot light or
- * a local viewer: the multi-light shaders do neither yet, and neither does the
- * one-light shader, which lights the first enabled light only.
+ * 0 when at most one light is on, it is not a spot and it has no distance
+ * attenuation -- a directional light never has any, GL ignores the factors at
+ * w = 0 -- so every such draw renders exactly as before. Also 0, as before,
+ * for a local viewer: the multi-light shaders do not do it yet, and neither
+ * does the one-light shader, which lights the first enabled light only (and
+ * no spot).
  */
-static int d_LitTier(GLcontext context)
+static int d_LitTier(GLcontext context, int* spot)
 {
 	const MGLLight* one = NULL;
 	int n = 0;
 	int k;
 
+	*spot = 0;
 	if (context->LightModelLocalViewer)
 		return 0;
 	for (k = 0; k < MGL_MAX_LIGHTS; k++)
@@ -2826,23 +2864,69 @@ static int d_LitTier(GLcontext context)
 		if (context->LightMask & (1U << k))
 		{
 			if (context->Light[k].SpotCutoff != 180.0f)
-				return 0;
+				*spot = 1;
 			one = &context->Light[k];
 			n++;
 		}
 	}
 	if (n == 0)
 		return 0;
-	if (n == 1 && (one->Position[3] == 0.0f ||
-	               (one->ConstantAttenuation == 1.0f && one->LinearAttenuation == 0.0f &&
-	                one->QuadraticAttenuation == 0.0f)))
+	if (n == 1 && !*spot && (one->Position[3] == 0.0f ||
+	                         (one->ConstantAttenuation == 1.0f && one->LinearAttenuation == 0.0f &&
+	                          one->QuadraticAttenuation == 0.0f)))
 		return 0;
 	return (n <= 2) ? 2 : ((n <= 4) ? 4 : 8);
 }
 
 /*
- * One light's 15 tail words for the multi-light shaders, in their read order:
- * position, k0 k1 k2, ambient product, diffuse product, specular product. The
+ * A light's five spot words for the spot twins (see v3d_assembler.c,
+ * g_lit_n_spot_light_assembly), into its 20 at t: the spot axis REVERSED and
+ * normalised, D (words 3-5), so that the shader's D . Lhat is GL's cosine
+ * between the axis and the direction from the light to the vertex; the
+ * exponent (word 9); and the cone word cos(cutoff) x 2^21 - 1 (word 10), which
+ * the shader's step turns into 1 at that cosine and above, 0 below it. The
+ * axis is in eye space already (light.c, GL_SPOT_DIRECTION).
+ *
+ * A light that is not a spot (cutoff 180), and NULL for a padding slot, get
+ * D = 0, exponent 0 and -2^22: the step is 1 whatever the cosine and the power
+ * exp2(0) = 1, so it lights exactly as in the plain shaders. glLightf keeps the
+ * exponent in [0,128] and the cutoff in [0,90] or 180 (GL 1.1), which keeps
+ * the shader's power finite.
+ */
+static void d_LitTailSpot(FLOAT* t, const MGLLight* L)
+{
+	GLfloat dx = 0.0f, dy = 0.0f, dz = 0.0f;
+	GLfloat e = 0.0f, cone = -4194304.0f;
+
+	if (L != NULL && L->SpotCutoff != 180.0f)
+	{
+		GLfloat len2 = L->SpotDirection[0] * L->SpotDirection[0]
+		             + L->SpotDirection[1] * L->SpotDirection[1]
+		             + L->SpotDirection[2] * L->SpotDirection[2];
+
+		/* A zero axis (GL leaves it undefined) stays zero: the cosine is 0,
+		 * so the cone holds the vertex only at a cutoff of 90. In double, as
+		 * the directional light below: no sqrtf or cosf in libm881lite. */
+		if (len2 > 0.0f)
+		{
+			double len = sqrt((double)len2);
+			GLfloat r = (GLfloat)(-1.0 / len);
+			dx = L->SpotDirection[0] * r;
+			dy = L->SpotDirection[1] * r;
+			dz = L->SpotDirection[2] * r;
+		}
+		e = L->SpotExponent;
+		cone = (GLfloat)(cos((double)L->SpotCutoff * 0.017453292519943295) * 2097152.0 - 1.0);
+	}
+	swap_float32_into(&t[3], dx); swap_float32_into(&t[4], dy); swap_float32_into(&t[5], dz);
+	swap_float32_into(&t[9], e); swap_float32_into(&t[10], cone);
+}
+
+/*
+ * One light's tail words for the multi-light shaders, in their read order:
+ * position, k0 k1 k2, ambient product, diffuse product, specular product (15
+ * words); with spot set, for the spot twins, the spot axis after the position
+ * and the exponent and cone word after k0 k1 k2 (20 words, d_LitTailSpot). The
  * position is in eye space already (light.c transforms GL_POSITION by the
  * modelview in force at glLightfv). A directional light becomes a far point
  * with k = (1,0,0) -- the shader has no branch, and GL ignores attenuation at
@@ -2850,11 +2934,13 @@ static int d_LitTier(GLcontext context)
  * padded with a far point and zero products (never at the origin, which would
  * be rsqrt(0) in the shader).
  */
-static void d_LitTailLight(GLcontext context, FLOAT* t, const MGLLight* L, int li)
+static void d_LitTailLight(GLcontext context, FLOAT* t, const MGLLight* L, int li, int spot)
 {
 	const GLfloat K = 100000000.0f;
 	GLfloat px = 0.0f, py = 0.0f, pz = K;
 	GLfloat k0 = 1.0f, k1 = 0.0f, k2 = 0.0f;
+	int ko = spot ? 6 : 3;          /* where k0 k1 k2 go */
+	int po = spot ? 11 : 6;         /* where the three products go */
 	int c;
 
 	if (L != NULL)
@@ -2902,14 +2988,17 @@ static void d_LitTailLight(GLcontext context, FLOAT* t, const MGLLight* L, int l
 		}
 	}
 	swap_float32_into(&t[0], px); swap_float32_into(&t[1], py); swap_float32_into(&t[2], pz);
-	swap_float32_into(&t[3], k0); swap_float32_into(&t[4], k1); swap_float32_into(&t[5], k2);
+	if (spot)
+		d_LitTailSpot(t, L);
+	swap_float32_into(&t[ko], k0); swap_float32_into(&t[ko + 1], k1); swap_float32_into(&t[ko + 2], k2);
 	for (c = 0; c < 3; c++)
 	{
-		/* GL attenuates a light's ambient term, so it is here per light and
-		 * not in the base colour (see the caller). */
-		swap_float32_into(&t[6 + c],  L ? L->Ambient[c] * context->Material.Ambient[c] : 0.0f);
-		swap_float32_into(&t[9 + c],  L ? context->LitDiffuse[li][c] : 0.0f);
-		swap_float32_into(&t[12 + c], L ? context->LitSpecular[li][c] : 0.0f);
+		/* GL attenuates a light's ambient term (and the spot factor scales
+		 * it too), so it is here per light and not in the base colour (see
+		 * the caller). */
+		swap_float32_into(&t[po + c],     L ? L->Ambient[c] * context->Material.Ambient[c] : 0.0f);
+		swap_float32_into(&t[po + 3 + c], L ? context->LitDiffuse[li][c] : 0.0f);
+		swap_float32_into(&t[po + 6 + c], L ? context->LitSpecular[li][c] : 0.0f);
 	}
 }
 
@@ -2921,6 +3010,9 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	GLboolean pos_cached = GL_FALSE;
 	GLboolean const_color = GL_FALSE;
 	GLboolean direct = GL_FALSE;
+	GLboolean vbo_rec = GL_FALSE;
+	GLboolean direct_rec = GL_FALSE;
+	GLboolean vbo_cm = GL_FALSE;
 	GLboolean beswap = GL_FALSE;
 
 	/* Once any earlier draw this frame has marked it corrupted (a state_buf
@@ -3002,6 +3094,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	GLboolean clipspace_multitextured;
 	GLboolean lit;
 	int lit_n;
+	int lit_spot;
 	GLboolean colormaterial;
 	GLboolean sepspec;          /* the SEPSPEC pair: see where it is decided */
 	GLboolean mt_colour;
@@ -3495,23 +3588,28 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	 * into the plain lit shaders. */
 	colormaterial = (lit && context->ColorMaterial_State) ? GL_TRUE : GL_FALSE;
 
-	/* More than one light, or one with distance attenuation, takes the
-	 * multi-light shaders (d_LitTier). They exist for the plain untextured and
+	/* More than one light, one with distance attenuation, or a spot light,
+	 * takes the multi-light shaders (d_LitTier; with a spot light among them
+	 * their spot twins, lit_spot). They exist for the plain untextured and
 	 * textured shapes; colour material, multitexture and a real w keep the
 	 * one-light shaders, which light the first enabled light, as before. */
-	lit_n = (lit && !colormaterial && !multitextured && !needs_real_w) ? d_LitTier(context) : 0;
+	lit_spot = 0;
+	lit_n = (lit && !colormaterial && !multitextured && !needs_real_w) ? d_LitTier(context, &lit_spot) : 0;
 
 	/* The shapes a direct draw covers: every attribute the shader reads must
 	 * come straight from a buffer as the program laid it out -- positions
-	 * (3 floats), the normal of a lit draw, the s,t of a textured one. A
-	 * colour (smooth unlit, colour material), unit 1's texcoords, a real w,
-	 * a texture matrix or a smooth point need the CPU per vertex. So does a
-	 * lit GL_FLAT draw: each primitive takes its provoking vertex's lit colour
-	 * (d_FlatLit), which the shader's per-vertex lighting does not give. */
+	 * (3 floats), the normal of a lit draw, the s,t of a textured one. Unit 1's
+	 * texcoords, a real w, a texture matrix or a smooth point need the CPU per
+	 * vertex. So does a lit GL_FLAT draw: each primitive takes its provoking
+	 * vertex's lit colour (d_FlatLit), which the shader's per-vertex lighting
+	 * does not give. A colour is covered when d_DirectArrays took it from a
+	 * buffer: an unlit smooth draw's in colour mode (the direct path's
+	 * records), a colour-material one's as cm (D_SR_VBOCOL). */
 	if (s_vbo)
 	{
 		if (use_clip_space || needs_real_w || ix != NULL || smooth_point || multitextured ||
-		    colormaterial || (!lit && smooth) || (lit && !smooth) || (textured && !s_vbo->tex) ||
+		    (colormaterial && !s_vbo->cm) || (!lit && smooth && !s_vbo->colour) || (lit && !smooth) ||
+		    (textured && !s_vbo->tex) ||
 		    (lit && !s_vbo->norm) || v_TexMatrixActive(context, &texmat))
 		{
 			s_vbo->rejected = 1;
@@ -3744,10 +3842,16 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	 * left behind. The two terms kept are the ones that side cannot see, and
 	 * both are structurally GL_FALSE on this path (see mglv3d_direct_shape). */
 	direct = (g_mglv3d_direct != 0) && !needs_real_w && !use_clip_space;
+	/* A buffer-object draw in colour mode takes the same records, its
+	 * addresses from the buffers' copies (s_vbo). */
+	vbo_rec = (s_vbo != NULL) && s_vbo->colour;
+	direct_rec = direct || vbo_rec;
+	/* A lit colour-material draw from buffers: its colour record reads bytes. */
+	vbo_cm = (s_vbo != NULL) && s_vbo->cm && colormaterial;
 	/* No colour array on a smooth draw: every vertex takes the CURRENT colour
 	 * (GL 1.1 2.7), which the colour record delivers from one constant read at
 	 * stride 0 rather than from an array that does not exist. */
-	const_color = direct && smooth && !(context->ClientState & GLCS_COLOR);
+	const_color = direct_rec && smooth && !(context->ClientState & GLCS_COLOR);
 
 	if (lit_alphatest)
 	switch (context->backend.alpha_func)
@@ -4126,10 +4230,32 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		 * buffers. An untextured unlit draw's attr1 is never read by its
 		 * fragment shader; one zero pair with stride 0 serves every vertex. */
 		texbuf2 = NULL;
-		if (lit)
+		if (vbo_rec)
 		{
+			/* As the direct arm below: s,t then the colour, or the colour
+			 * alone; the current colour is four bytes at stride 0. */
+			FLOAT* cols = (FLOAT*)s_vbo->col;
+
+			if (const_color)
+			{
+				ULONG* k = (ULONG*)v3d_cl_claim_fast(&context->device, sm, sb,
+				                                      sizeof(ULONG), &backend->frame);
+
+				if (k != NULL)
+					*k = LE32(backend->fixed_color);
+				cols = (FLOAT*)k;
+			}
+			texbuf  = textured ? s_vbo->tex : cols;
+			texbuf2 = (textured && smooth) ? cols : NULL;
+		}
+		else if (lit)
+		{
+			/* A tracked colour rides texbuf2 when untextured and the fourth
+			 * record (colbuf) when textured, as the arms below lay it out. */
 			texbuf  = textured ? s_vbo->tex : normbuf;
-			texbuf2 = textured ? normbuf : NULL;
+			texbuf2 = textured ? normbuf : (vbo_cm ? (FLOAT*)s_vbo->col : NULL);
+			if (vbo_cm)
+				colbuf = (FLOAT*)s_vbo->col;
 		}
 		else if (textured)
 			texbuf = s_vbo->tex;
@@ -5022,7 +5148,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	    s_vum.clip == (int)use_clip_space &&
 	    s_vum.sx == d_Bits(&context->sx) && s_vum.sy == d_Bits(&context->sy) &&
 	    s_vum.sz == d_Bits(&context->sz) && s_vum.az == d_Bits(&context->az) &&
-	    s_vum.lit == (int)lit && s_vum.lit_n == lit_n && s_vum.light_serial == context->LightSerial &&
+	    s_vum.lit == (int)lit && s_vum.lit_n == lit_n && s_vum.lit_spot == lit_spot &&
+	    s_vum.light_serial == context->LightSerial &&
 	    s_vum.light_mask == context->LightMask)
 	{
 		unif_vex_address = s_vum.vu;
@@ -5041,7 +5168,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	vu = (v3d_my_uniforms*)v3d_cl_claim_fast(&context->device, sm, sb,
 	                                          sizeof(v3d_my_uniforms)
 	                                            + (lit ? (colormaterial ? D_LIT_CM_TAIL_BYTES
-	                                                                    : (lit_n ? D_LIT_N_TAIL_BYTES(lit_n)
+	                                                                    : (lit_n ? (lit_spot ? D_LIT_S_TAIL_BYTES(lit_n)
+	                                                                                         : D_LIT_N_TAIL_BYTES(lit_n))
 	                                                                             : D_LIT_TAIL_BYTES)) : 0),
 	                                          &backend->frame);
 	unif_vex_address = (ULONG)vu;   /* from the claimed pointer -- see default_attr_values_address */
@@ -5190,8 +5318,10 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 			/* THE MULTI-LIGHT TAIL, after the same 21 words: shininess, the
 			 * base colour (emission + the global ambient on the material; each
 			 * light's ambient goes with that light, attenuated) and alpha, then
-			 * every enabled light in light order, the remaining slots padded. */
+			 * every enabled light in light order, the remaining slots padded:
+			 * 15 words a light, 20 for the spot twins. */
 			int slot = 0;
+			int per = lit_spot ? 20 : 15;
 
 			swap_float32_into(&tail[21], context->Material.Shininess);
 			for (k = 0; k < 3; k++)
@@ -5201,10 +5331,10 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 			for (k = 0; k < MGL_MAX_LIGHTS && slot < lit_n; k++)
 			{
 				if (context->LightMask & (1U << k))
-					d_LitTailLight(context, &tail[26 + 15 * slot++], &context->Light[k], k);
+					d_LitTailLight(context, &tail[26 + per * slot++], &context->Light[k], k, lit_spot);
 			}
 			while (slot < lit_n)
-				d_LitTailLight(context, &tail[26 + 15 * slot++], NULL, 0);
+				d_LitTailLight(context, &tail[26 + per * slot++], NULL, 0, lit_spot);
 		}
 		else
 		{
@@ -5262,6 +5392,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		s_vum.serial   = g_mglv3d_combined_serial;
 		s_vum.lit          = (int)lit;
 		s_vum.lit_n        = lit_n;
+		s_vum.lit_spot     = lit_spot;
 		s_vum.light_serial = context->LightSerial;
 		s_vum.light_mask   = context->LightMask;
 		s_vum.fpcr     = fpcr;
@@ -5344,7 +5475,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 	                              (needs_real_w ? 89 : (textured ? 88 : 87)))
 	                           : (multitextured ? 85 :
 	                              (needs_real_w ? 84 :
-	                               (lit_n ? ((textured ? V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_N2 : V3D_SHADER_VARIANT_VERTEX_LIT_N2)
+	                               (lit_n ? ((lit_spot ? (textured ? V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SPOT_N2 : V3D_SHADER_VARIANT_VERTEX_LIT_SPOT_N2)
+	                                                   : (textured ? V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_N2 : V3D_SHADER_VARIANT_VERTEX_LIT_N2))
 	                                         + (lit_n == 2 ? 0 : (lit_n == 4 ? 1 : 2)))
 	                                      : (textured ? (sepspec ? V3D_SLOT(V3D_SHADER_VARIANT_VERTEX_LIT_TEXTURED_SEPSPEC) : 65) : 64))))) :
 	                  ((clipspace_combined || real_w_combined) ? 14 :
@@ -5497,7 +5629,8 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		              ((smooth_untex_alphatest || (lit_alphatest && (!multitextured ||
 		                 context->backend.alpha_func == V3D_ALPHAFUNC_GREATER))) ?
 		                                  D_SR_SMOOTH_SHAPE_ALPHATEST : 0) |
-		              (direct           ? D_SR_DIRECT           : 0) |
+		              (direct_rec       ? D_SR_DIRECT           : 0) |
+		              (vbo_cm           ? D_SR_VBOCOL           : 0) |
 		              (beswap           ? D_SR_BESWAP           : 0) |
 		              mt_bits;
 		/* A lit TEXTURED draw is the third three-record shape, alongside combined
@@ -5511,7 +5644,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		 * agree. mt_colour's third record is added, not tested: it excludes the
 		 * other terms (it is unlit and multitextured, combined and
 		 * smooth_alphatest are not). */
-		ULONG nrec   = direct
+		ULONG nrec   = direct_rec
 		             ? (ULONG)(2 + ((textured && smooth) ? 1 : 0))
 		             : (ULONG)(2
 		                + ((combined || smooth_alphatest || (lit && textured)
@@ -5572,10 +5705,27 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 			rec[21] = LE32((ULONG)colbuf);
 		/* Buffer objects: the program's strides. Each attribute record is
 		 * four words from rec[9] (address, flags, stride, maximum index). The
-		 * shapes this path takes have at most three records; the third is a
-		 * lit textured draw's normal. (Never a v30 direct draw: that one is
+		 * third is a lit textured draw's normal or a lit untextured one's
+		 * tracked colour; only a lit textured colour-material draw has a
+		 * fourth, its colour. (Never a v30 direct draw: that one is
 		 * set up by DRAW_DIRECT, this one by d_DrawArraysVBO.) */
-		if (s_vbo)
+		if (vbo_rec)
+		{
+			/* The direct records' order: position, s,t or the colour, the
+			 * colour of a textured smooth draw. */
+			ULONG cstride = const_color ? 0UL : s_vbo->col_stride;
+
+			rec[11] = LE32(s_vbo->pos_stride);
+			rec[12] = LE32(s_vbo->max_index);
+			rec[15] = LE32(textured ? s_vbo->tex_stride : cstride);
+			rec[16] = LE32(s_vbo->max_index);
+			if (textured && smooth)
+			{
+				rec[19] = LE32(cstride);
+				rec[20] = LE32(s_vbo->max_index);
+			}
+		}
+		else if (s_vbo)
 		{
 			rec[11] = LE32(s_vbo->pos_stride);
 			rec[12] = LE32(s_vbo->max_index);
@@ -5583,8 +5733,15 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 			rec[16] = LE32(s_vbo->max_index);
 			if (nwords > 17)
 			{
-				rec[19] = LE32(s_vbo->norm_stride);
+				/* The third record: a lit untextured draw's tracked colour, else
+				 * the normal of a lit textured one. */
+				rec[19] = LE32((vbo_cm && !textured) ? s_vbo->col_stride : s_vbo->norm_stride);
 				rec[20] = LE32(s_vbo->max_index);
+			}
+			if (nwords > 21)
+			{
+				rec[23] = LE32(s_vbo->col_stride);
+				rec[24] = LE32(s_vbo->max_index);
 			}
 		}
 		/* EVERY DIRECT RECORD'S STRIDE, which the template cannot carry: these are
@@ -5799,7 +5956,7 @@ static void gl_EmitPrimitiveV3DExOne(GLcontext context, int* indices, int count,
 		bound_tex2->last_draw_frame = (v3d_u32)g_mglv3d_frame_number;
 
 	d_glShaderState(backend, staterecordAddress,
-	                direct
+	                direct_rec
 	                ? (ULONG)(2 + ((textured && smooth) ? 1 : 0))
 	                : (ULONG)(2
 	                 + ((combined || smooth_alphatest || (lit && textured)
@@ -6679,6 +6836,7 @@ void d_DrawTrianglesLocked(GLcontext context, int nidx, GLenum type, const GLvoi
  * cover (gl_EmitPrimitiveV3DEx's s_vbo test).
  */
 extern const GLubyte *vbo_GpuSlot(GLcontext context, int slot);   /* buffer.c */
+extern const GLubyte *vbo_GpuRawSlot(GLcontext context, int slot);
 extern ULONG vbo_SlotVertices(GLcontext context, int slot, ULONG step, ULONG bytes_per_vertex);
 extern int vbo_GpuIndices(GLcontext context, GLenum type, GLintptr offset, GLsizei count,
                           ULONG *base, ULONG *size);
@@ -6711,6 +6869,7 @@ static int d_DirectArrays(GLcontext context, d_vbo_draw *d, GLint first)
 	                        context->textureObjects[context->CurrentBinding]->width != 0);
 	const GLubyte *p;
 	ULONG n, nmax;
+	int colour;
 
 	if (WIREFRAME_WANTED(context) || v_TexGenActive(context))
 		return 0;
@@ -6718,9 +6877,21 @@ static int d_DirectArrays(GLcontext context, d_vbo_draw *d, GLint first)
 	if (!context->ArrayBufferOf[0] || context->ArrayPointer.vertexsize != 3 ||
 	    (context->ArrayPointer.state & AP_FIXPOINT))
 		return 0;
-	/* A colour array is read by every unlit shape that has colour; lit
-	 * draws ignore it (no colour material: the s_vbo test). */
-	if ((context->ClientState & GLCS_COLOR) && !lit_wanted)
+	/* An unlit smooth draw takes the direct path's records, for the shapes
+	 * mglv3d_direct_shape admits: its colour array must be RGBA bytes in a
+	 * buffer. An unlit GL_FLAT draw with a colour array takes the gathers
+	 * (d_FlatLocked); a lit draw reads it only under colour material,
+	 * below. */
+	colour = (!lit_wanted && context->ShadeModel == GL_SMOOTH);
+	if (colour)
+	{
+		if (!mglv3d_direct_shape(context))
+			return 0;
+		if ((context->ClientState & GLCS_COLOR) &&
+		    (!context->ArrayBufferOf[1] || context->ArrayPointer.colormode != MGLA_COLOR_UBYTE_RGBA))
+			return 0;
+	}
+	else if ((context->ClientState & GLCS_COLOR) && !lit_wanted)
 		return 0;
 	if (context->ClientState & GLCS_TEXTURE1)
 		return 0;
@@ -6732,6 +6903,19 @@ static int d_DirectArrays(GLcontext context, d_vbo_draw *d, GLint first)
 	d->pos = (FLOAT *)(p + first * context->ArrayPointer.vertexstride);
 	d->pos_stride = context->ArrayPointer.vertexstride;
 	nmax = vbo_SlotVertices(context, 0, d->pos_stride, 12);
+
+	d->colour = colour;
+	if (colour && (context->ClientState & GLCS_COLOR))
+	{
+		p = vbo_GpuRawSlot(context, 1);
+		if (!p)
+			return 0;
+		d->col = (UBYTE *)(p + first * context->ArrayPointer.colorstride);
+		d->col_stride = context->ArrayPointer.colorstride;
+		n = vbo_SlotVertices(context, 1, d->col_stride, 4);
+		if (n < nmax)
+			nmax = n;
+	}
 
 	if (lit_wanted)
 	{
@@ -6746,6 +6930,23 @@ static int d_DirectArrays(GLcontext context, d_vbo_draw *d, GLint first)
 		n = vbo_SlotVertices(context, 4, d->norm_stride, 12);
 		if (n < nmax)
 			nmax = n;
+		/* GL_COLOR_MATERIAL tracks the vertex colour: RGBA bytes from a buffer,
+		 * read from its unswapped copy. */
+		if (context->ColorMaterial_State)
+		{
+			if (!(context->ClientState & GLCS_COLOR) || !context->ArrayBufferOf[1] ||
+			    context->ArrayPointer.colormode != MGLA_COLOR_UBYTE_RGBA)
+				return 0;
+			p = vbo_GpuRawSlot(context, 1);
+			if (!p)
+				return 0;
+			d->col = (UBYTE *)(p + first * context->ArrayPointer.colorstride);
+			d->col_stride = context->ArrayPointer.colorstride;
+			d->cm = 1;
+			n = vbo_SlotVertices(context, 1, d->col_stride, 4);
+			if (n < nmax)
+				nmax = n;
+		}
 	}
 	if (tex_wanted)
 	{

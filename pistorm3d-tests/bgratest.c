@@ -32,7 +32,7 @@
 #define TEMPLATE "CASE/M"
 #define S 128
 
-const char ver[] = "$VER: BGRATest 1.1 (8.12.2026)";
+const char ver[] = "$VER: BGRATest 1.2 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -583,8 +583,11 @@ static void Run(void)
 
         glGenTextures(1, &t);
         glBindTexture(GL_TEXTURE_2D, t);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_BGRA, MGL_UNSIGNED_SHORT_5_6_5, one);
-        WantInt("BGRA with a packed 16-bit type: GL_INVALID_ENUM", (LONG) glGetError(), GL_INVALID_ENUM);
+        /* Not BGRA with MiniGL's own packed 16-bit types: those take their
+         * format from the type and ignore `format` (MiniGL's rule, kept by
+         * minigl.library 31.0), so that is no error. */
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_BGR, GL_UNSIGNED_INT_8_8_8_8_REV, one);
+        WantInt("BGR with a packed 8-8-8-8 type: GL_INVALID_OPERATION", (LONG) glGetError(), GL_INVALID_OPERATION);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGB, GL_UNSIGNED_INT_8_8_8_8, one);
         WantInt("RGB with a packed 8-8-8-8 type: GL_INVALID_OPERATION", (LONG) glGetError(), GL_INVALID_OPERATION);
         glDeleteTextures(1, &t);

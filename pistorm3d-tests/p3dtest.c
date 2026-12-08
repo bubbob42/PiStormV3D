@@ -50,6 +50,13 @@
  *                specular of four (one behind): every light adds, as GL sums them
  *   litatt    R  a point light with k0 k1 k2 and an ambient term: GL's attenuation
  *   litpad    R  lights 1, 4 and 6 (a gap between, the 4-light tier padded)
+ *   litspot   R  one spot light: inside and outside the cone, exponents 0 to 128,
+ *                half a degree either side of the edge, cutoff 90, textured,
+ *                directional spots; GL_INVALID_VALUE for an exponent or cutoff
+ *                out of range
+ *   litspot2  R  a spot with a point and a directional light (4- and 8-light
+ *                spot tiers); lights that are not spots light to the bit as in
+ *                the plain multi-light shader
  *   flatarr   R  GL_FLAT in the vertex arrays' strips, fans, polygons, quad strips
  *                and locked triangles: the provoking vertex's colour
  *   cullshell R  an ink outline: a black shell culled GL_FRONT, then the model culled
@@ -4179,6 +4186,250 @@ static void LitPadCase(void)
     Reset();
 }
 
+/* The spot cases. Light i as a spot at pos (eye space = window space here,
+ * the modelview the identity), axis (ax, ay, az), black but for its diffuse,
+ * no attenuation, and on. */
+static void LsSpot(int i, const GLfloat pos[4], GLfloat ax, GLfloat ay, GLfloat az,
+                   GLfloat cutoff, GLfloat expo, const GLfloat dif[4])
+{
+    static const GLfloat black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    GLfloat v[4];
+
+    glLightfv(GL_LIGHT0 + i, GL_POSITION, pos);
+    v[0] = ax; v[1] = ay; v[2] = az; v[3] = 0.0f;
+    glLightfv(GL_LIGHT0 + i, GL_SPOT_DIRECTION, v);
+    glLightf(GL_LIGHT0 + i, GL_SPOT_CUTOFF, cutoff);
+    glLightf(GL_LIGHT0 + i, GL_SPOT_EXPONENT, expo);
+    glLightfv(GL_LIGHT0 + i, GL_AMBIENT, black);
+    glLightfv(GL_LIGHT0 + i, GL_DIFFUSE, dif);
+    glLightfv(GL_LIGHT0 + i, GL_SPECULAR, black);
+    glLightf(GL_LIGHT0 + i, GL_CONSTANT_ATTENUATION, 1.0f);
+    glLightf(GL_LIGHT0 + i, GL_LINEAR_ATTENUATION, 0.0f);
+    glLightf(GL_LIGHT0 + i, GL_QUADRATIC_ATTENUATION, 0.0f);
+    glEnable(GL_LIGHT0 + i);
+}
+
+/* GL's defaults for every light's spot (axis (0,0,-1), exponent 0, cutoff
+ * 180), then LmDefaults for the rest. */
+static void LsDefaults(void)
+{
+    static const GLfloat down[4] = { 0.0f, 0.0f, -1.0f, 0.0f };
+    int i;
+
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    for (i = 0; i < 8; i++)
+    {
+        glLightfv(GL_LIGHT0 + i, GL_SPOT_DIRECTION, down);
+        glLightf(GL_LIGHT0 + i, GL_SPOT_EXPONENT, 0.0f);
+        glLightf(GL_LIGHT0 + i, GL_SPOT_CUTOFF, 180.0f);
+    }
+    LmDefaults();
+}
+
+/* A spot light h above the centre (cx, cy) of a quad 2a wide, axis straight
+ * down: the four corners see the same cosine s = h / sqrt(2a^2 + h^2), which
+ * is also their N.L (normal +z), so the quad is one colour, GL's dif x N.L x
+ * (s^exponent inside the cone, 0 outside). Returns s. */
+static float LsQuad(float cx, float cy, float a, float h, GLfloat cutoff, GLfloat expo,
+                    const GLfloat dif[4])
+{
+    GLfloat pos[4];
+
+    pos[0] = cx; pos[1] = cy; pos[2] = h; pos[3] = 1.0f;
+    LsSpot(0, pos, 0.0f, 0.0f, -1.0f, cutoff, expo, dif);
+    AQuad(cx - a, cy - a, cx + a, cy + a);
+    return h / (float) sqrt(2.0f * a * a + h * h);
+}
+
+/* litspot (R): one spot light (the multi-light spot shader, 2-light tier, one
+ * slot padded), diffuse (1, 0.8, 0.6) on a white material, everything else
+ * black. Quads with the light above their centre (LsQuad): inside the cone at
+ * exponent 0 and 128, inside and outside at exponent 4, half a degree inside
+ * and outside the cone's edge, cutoff 90 low over the quad, textured (the
+ * textured spot shader), an axis of length 3; then directional spots (GL
+ * gives them the spot factor too: the light's direction against the axis):
+ * on the axis, 45 degrees off it (outside a 30 degree cone), 20 degrees off
+ * (inside, exponent 10). Then GL 1.1's range checks: exponent outside
+ * [0,128], cutoff outside [0,90] and not 180, are GL_INVALID_VALUE and change
+ * nothing. A library without the spot term lights every quad as a point light
+ * (no black quads, no exponent). */
+static void LitSpotCase(void)
+{
+    static const GLfloat dif[4] = { 1.0f, 0.8f, 0.6f, 1.0f };
+    static const GLfloat dpos[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+    float s[8], e, c20;
+    GLfloat v[4];
+    GLuint t;
+
+    Reset();
+    LmMaterial();
+    LmLights(0x00UL);
+    glDisable(GL_NORMALIZE);
+    glEnable(GL_LIGHTING);
+    Begin();
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    /* row 1 */
+    s[0] = LsQuad(16.0f, 16.0f, 1.0f, 10.0f, 30.0f, 0.0f, dif);      /* on the axis, exponent 0 */
+    s[1] = LsQuad(48.0f, 16.0f, 1.0f, 10.0f, 30.0f, 128.0f, dif);    /* exponent 128 */
+    s[2] = LsQuad(80.0f, 16.0f, 4.0f, 8.0f, 40.0f, 4.0f, dif);       /* 35.26 degrees off, cone 40 */
+    s[3] = LsQuad(112.0f, 16.0f, 4.0f, 8.0f, 30.0f, 4.0f, dif);      /* the same, cone 30: outside */
+    /* row 2 */
+    s[4] = LsQuad(16.0f, 48.0f, 4.0f, 8.0f, 35.76f, 2.0f, dif);      /* 0.5 degree inside the edge */
+    s[5] = LsQuad(48.0f, 48.0f, 4.0f, 8.0f, 34.76f, 2.0f, dif);      /* 0.5 degree outside */
+    s[6] = LsQuad(80.0f, 48.0f, 4.0f, 2.0f, 90.0f, 1.0f, dif);       /* cutoff 90, 70.5 degrees off */
+    t = GrayTex(255);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glTexCoord2f(0.5f, 0.5f);
+    s[7] = LsQuad(112.0f, 48.0f, 4.0f, 8.0f, 40.0f, 4.0f, dif);      /* textured */
+    glDisable(GL_TEXTURE_2D);
+    /* row 3 */
+    LsSpot(0, dpos, 0.0f, 0.0f, -1.0f, 30.0f, 4.0f, dif);            /* directional, on the axis */
+    AQuad(8.0f, 72.0f, 24.0f, 88.0f);
+    LsSpot(0, dpos, 0.70710678f, 0.0f, -0.70710678f, 30.0f, 0.0f, dif);   /* 45 degrees off */
+    AQuad(40.0f, 72.0f, 56.0f, 88.0f);
+    c20 = 0.93969262f;
+    LsSpot(0, dpos, 0.34202014f, 0.0f, -c20, 30.0f, 10.0f, dif);     /* 20 degrees off */
+    AQuad(72.0f, 72.0f, 88.0f, 88.0f);
+    v[0] = 112.0f; v[1] = 80.0f; v[2] = 8.0f; v[3] = 1.0f;
+    LsSpot(0, v, 0.0f, 0.0f, -3.0f, 40.0f, 4.0f, dif);               /* axis of length 3 */
+    AQuad(108.0f, 76.0f, 116.0f, 84.0f);
+    Show();
+
+    e = s[0];
+    Want("litspot: on the axis, exponent 0", 16, 16, e, 0.8f * e, 0.6f * e);
+    e = (float) pow(s[1], 129.0);
+    Want("litspot: on the axis, exponent 128", 48, 16, e, 0.8f * e, 0.6f * e);
+    e = (float) pow(s[2], 5.0);
+    Want("litspot: 35.3 deg off, cone 40, exponent 4", 80, 16, e, 0.8f * e, 0.6f * e);
+    Want("litspot: 35.3 deg off, cone 30: dark", 112, 16, 0.0f, 0.0f, 0.0f);
+    e = (float) pow(s[4], 3.0);
+    Want("litspot: half a degree inside the edge", 16, 48, e, 0.8f * e, 0.6f * e);
+    Want("litspot: half a degree outside the edge: dark", 48, 48, 0.0f, 0.0f, 0.0f);
+    e = s[6] * s[6];
+    Want("litspot: cutoff 90, 70.5 deg off, exponent 1", 80, 48, e, 0.8f * e, 0.6f * e);
+    e = (float) pow(s[7], 5.0);
+    Want("litspot: textured, cone 40, exponent 4", 112, 48, e, 0.8f * e, 0.6f * e);
+    Want("litspot: directional, on the axis", 16, 80, 1.0f, 0.8f, 0.6f);
+    Want("litspot: directional, 45 deg off a 30 cone: dark", 48, 80, 0.0f, 0.0f, 0.0f);
+    e = (float) pow(c20, 10.0);
+    Want("litspot: directional, 20 deg off, exponent 10", 80, 80, e, 0.8f * e, 0.6f * e);
+    e = (float) pow(8.0 / sqrt(96.0), 5.0);
+    Want("litspot: axis of length 3 (normalised)", 112, 80, e, 0.8f * e, 0.6f * e);
+
+    /* GL 1.1's ranges; light 0 holds exponent 4, cutoff 40 now */
+    ClearErrors();
+    glLightf(GL_LIGHT0, GL_SPOT_EXPONENT, -1.0f);
+    WantInt("litspot: exponent -1 is GL_INVALID_VALUE", (LONG) glGetError(), GL_INVALID_VALUE);
+    glLightf(GL_LIGHT0, GL_SPOT_EXPONENT, 129.0f);
+    WantInt("litspot: exponent 129 is GL_INVALID_VALUE", (LONG) glGetError(), GL_INVALID_VALUE);
+    glLightf(GL_LIGHT0, GL_SPOT_CUTOFF, 91.0f);
+    WantInt("litspot: cutoff 91 is GL_INVALID_VALUE", (LONG) glGetError(), GL_INVALID_VALUE);
+    glLightf(GL_LIGHT0, GL_SPOT_CUTOFF, -1.0f);
+    WantInt("litspot: cutoff -1 is GL_INVALID_VALUE", (LONG) glGetError(), GL_INVALID_VALUE);
+    v[0] = v[1] = -1.0f;
+    glGetLightfv(GL_LIGHT0, GL_SPOT_EXPONENT, &v[0]);
+    glGetLightfv(GL_LIGHT0, GL_SPOT_CUTOFF, &v[1]);
+    WantInt("litspot: the refused exponent left 4", (LONG) v[0], 4);
+    WantInt("litspot: the refused cutoffs left 40", (LONG) v[1], 40);
+    glLightf(GL_LIGHT0, GL_SPOT_CUTOFF, 180.0f);
+    WantInt("litspot: cutoff 180 accepted", (LONG) glGetError(), GL_NO_ERROR);
+
+    glDeleteTextures(1, &t);
+    LsDefaults();
+    Reset();
+}
+
+/* litspot2 (R): a spot among other lights. Light 0 directional (0,0,1),
+ * diffuse red 0.2; light 1 a point light 10 above the quad's centre with
+ * k0 0.5, k1 0.05, k2 0.002, diffuse green 0.6; light 2 a spot 8 above it,
+ * cone 40, exponent 4, diffuse blue 0.8 -- one channel each, white material.
+ * Row 1: the three (the 4-light spot shader, one slot padded); the spot
+ * turned 70 degrees away (blue dark, red and green as before); the spot made
+ * a plain light (cutoff 180: the plain 4-light shader, blue unattenuated by
+ * a spot); the three and two black lights (the 8-light spot shader). Row 2:
+ * lights 0 and 1 alone (the plain 2-light shader) and the same with the spot
+ * turned away (the 4-light spot shader): the same pixel to the bit -- a light
+ * that is not a spot, and a padding slot, light exactly as in the plain
+ * shaders. */
+static void LitSpot2Case(void)
+{
+    static const GLfloat red[4] = { 0.2f, 0.0f, 0.0f, 1.0f };
+    static const GLfloat green[4] = { 0.0f, 0.6f, 0.0f, 1.0f };
+    static const GLfloat blue[4] = { 0.0f, 0.0f, 0.8f, 1.0f };
+    static const GLfloat black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    static const GLfloat dpos[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+    static const float cx[4] = { 16.0f, 48.0f, 80.0f, 112.0f };
+    float d1, nl1, att1, s2, g, b;
+    GLfloat v[4];
+    ULONG p0, p1;
+    BOOL ok;
+    int q;
+
+    Reset();
+    LmMaterial();
+    LmLights(0x00UL);
+    glDisable(GL_NORMALIZE);
+    glEnable(GL_LIGHTING);
+    Begin();
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    for (q = 0; q < 6; q++)
+    {
+        float x = (q < 4) ? cx[q] : cx[q - 4];
+        float y = (q < 4) ? 16.0f : 48.0f;
+
+        LsSpot(0, dpos, 0.0f, 0.0f, -1.0f, 180.0f, 0.0f, red);
+        v[0] = x; v[1] = y; v[2] = 10.0f; v[3] = 1.0f;
+        LsSpot(1, v, 0.0f, 0.0f, -1.0f, 180.0f, 0.0f, green);
+        glLightf(GL_LIGHT1, GL_CONSTANT_ATTENUATION, 0.5f);
+        glLightf(GL_LIGHT1, GL_LINEAR_ATTENUATION, 0.05f);
+        glLightf(GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.002f);
+        v[2] = 8.0f;
+        if (q == 1 || q == 5)
+            LsSpot(2, v, 0.93969262f, 0.0f, -0.34202014f, 40.0f, 4.0f, blue);   /* 70 deg away */
+        else
+            LsSpot(2, v, 0.0f, 0.0f, -1.0f, (q == 2) ? 180.0f : 40.0f, 4.0f, blue);
+        if (q == 4)
+            glDisable(GL_LIGHT2);
+        if (q == 3)
+        {
+            v[2] = 5.0f;
+            LsSpot(3, v, 0.0f, 0.0f, -1.0f, 20.0f, 2.0f, black);
+            LsSpot(4, v, 0.0f, 0.0f, -1.0f, 180.0f, 0.0f, black);
+        }
+        else
+        {
+            glDisable(GL_LIGHT3);
+            glDisable(GL_LIGHT4);
+        }
+        AQuad(x - 4.0f, y - 4.0f, x + 4.0f, y + 4.0f);
+    }
+    Show();
+
+    d1 = (float) sqrt(132.0);
+    nl1 = 10.0f / d1;
+    att1 = 1.0f / (0.5f + 0.05f * d1 + 0.002f * 132.0f);
+    g = 0.6f * nl1 * att1;
+    s2 = 8.0f / (float) sqrt(96.0);
+    b = 0.8f * (float) pow(s2, 5.0);
+    Want("litspot2: directional + point + spot", 16, 16, 0.2f, g, b);
+    Want("litspot2: the spot turned away", 48, 16, 0.2f, g, 0.0f);
+    Want("litspot2: the spot as a plain light (cutoff 180)", 80, 16, 0.2f, g, 0.8f * s2);
+    Want("litspot2: and two black lights (8-light tier)", 112, 16, 0.2f, g, b);
+    Want("litspot2: lights 0 and 1 (plain 2-light shader)", 16, 48, 0.2f, g, 0.0f);
+    Want("litspot2: and the spot turned away (spot shader)", 48, 48, 0.2f, g, 0.0f);
+    p0 = ReadRGB(&rp, 16, 48);
+    p1 = ReadRGB(&rp, 48, 48);
+    ok = (BOOL) (p0 == p1);
+    Count(ok);
+    Printf("%s %-52s got %06lx, want %06lx\n", (LONG) (ok ? "PASS" : "FAIL"),
+           (LONG) "litspot2: lights 0, 1 lit to the bit as in the plain one", p1, p0);
+
+    LsDefaults();
+    Reset();
+}
+
 /* flatarr (R): GL_FLAT for the vertex arrays' strips, fans, polygons and quad
  * strips (glDrawArrays, glDrawElements) and for locked GL_TRIANGLES: each
  * triangle in its provoking vertex's colour. They all came out in the current
@@ -5899,6 +6150,10 @@ int main(void)
         LitAttCase();
     if (Selected("litpad", FALSE))
         LitPadCase();
+    if (Selected("litspot", FALSE))
+        LitSpotCase();
+    if (Selected("litspot2", FALSE))
+        LitSpot2Case();
     if (Selected("flatarr", FALSE))
         FlatArrCase();
     if (Selected("cullshell", FALSE))

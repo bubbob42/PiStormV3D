@@ -80,6 +80,10 @@ extern GLboolean dl_RecordNormal(GLcontext context, GLfloat x, GLfloat y, GLfloa
  * first_own, the vertices that take the colour current at a list's execution. */
 int g_mglv3d_first_colour_vertex = 0;
 
+/* The normal slot current at glBegin: a block's vertices before its first
+ * glNormal reference it (dl_CaptureBatch's norm_prefix). */
+int g_mglv3d_block_normal0 = 0;
+
 void GLBegin(GLcontext context, GLenum mode)
 {
 	context->CurrentTexQValid = GL_FALSE;
@@ -92,6 +96,7 @@ void GLBegin(GLcontext context, GLenum mode)
 	 * callers (see GLVertex4f). */
 	context->CurTexQ0 = 1.0f;
 	context->VertexBufferPointer = 0;
+	g_mglv3d_block_normal0 = (int)context->NormalBufferPointer;
 	/* No vertex in the block yet, so none carries a real w or q. */
 	context->VBRealW = GL_FALSE;
 	/* Reset per glBegin/glEnd sequence; see context.h's comment on
@@ -438,13 +443,19 @@ static inline GLfloat vb_ClampUnit(GLfloat v)
 
 static inline void SetCurrentColor(GLcontext context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
-	if (context->CurrentPrimitive == GL_BASE)
+	/* Only while a list is compiled, so every other glColor pays one test
+	 * (GLBench state.color): outside a block it is recorded, inside one
+	 * the first glColor marks where the block's own colours begin. */
+	if (g_mglv3d_dl_record)
 	{
-		if (g_mglv3d_dl_record && dl_RecordColour(context, red, green, blue, alpha))
-			return;
+		if (context->CurrentPrimitive == GL_BASE)
+		{
+			if (dl_RecordColour(context, red, green, blue, alpha))
+				return;
+		}
+		else if (!context->UpdateCurrentColor)
+			g_mglv3d_first_colour_vertex = (int)context->VertexBufferPointer;
 	}
-	else if (!context->UpdateCurrentColor)
-		g_mglv3d_first_colour_vertex = (int)context->VertexBufferPointer;
 
 	red   = vb_ClampUnit(red);
 	green = vb_ClampUnit(green);

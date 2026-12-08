@@ -240,6 +240,11 @@ int v3d_texture_alloc(V3DDevice* device, V3DTexture* tex, v3d_u16 width, v3d_u16
     tex->wrap_t = V3D_TEXWRAP_BORDER;
     tex->resident = 0;
     tex->dirty = 1;
+    /* GL_SGIS_texture_lod's defaults: no level range, no LOD clamp (GL's
+     * 1000/-1000/1000). texture.c carries a texture's own across this. */
+    tex->max_level_gl = 255;
+    tex->min_lod = -128;
+    tex->max_lod = 127;
 
     /* Level 0 recorded as slice 0 so the chain and non-chain paths read the
      * same way downstream. num_levels 1 means "no chain" -- the state this
@@ -887,6 +892,30 @@ void v3d_texture_convert_row(v3d_u32* dst, const v3d_u8* src, v3d_u32 count, v3d
             src += 4;
         }
     }
+    else if (srcFormat == V3D_SRCFMT_BGRA8)
+    {
+        while (count--)
+        {
+            *dst++ = LE32(((v3d_u32)src[3] << 24) | ((v3d_u32)src[0] << 16) | ((v3d_u32)src[1] << 8) | ((v3d_u32)src[2] << 0));
+            src += 4;
+        }
+    }
+    else if (srcFormat == V3D_SRCFMT_ABGR8)
+    {
+        while (count--)
+        {
+            *dst++ = LE32(((v3d_u32)src[0] << 24) | ((v3d_u32)src[1] << 16) | ((v3d_u32)src[2] << 8) | ((v3d_u32)src[3] << 0));
+            src += 4;
+        }
+    }
+    else if (srcFormat == V3D_SRCFMT_BGR8)
+    {
+        while (count--)
+        {
+            *dst++ = LE32((0xffUL << 24) | ((v3d_u32)src[0] << 16) | ((v3d_u32)src[1] << 8) | ((v3d_u32)src[2] << 0));
+            src += 3;
+        }
+    }
     else if (srcFormat == V3D_SRCFMT_RGB8)
     {
         while (count--)
@@ -1017,8 +1046,12 @@ void v3d_texture_emit_state(V3DDevice* device, V3DContext* context, V3DTexture* 
     ts->flip_texture_y_axis = FALSE;
 
     /* Tell the TMU how many levels it may select. Both stay 0 for an unmipped
-     * texture (num_levels 1), which is what the memset above already gave us. */
-    ts->base_level = 0;
+     * texture (num_levels 1), which is what the memset above already gave us.
+     * The base level is GL_TEXTURE_BASE_LEVEL's, never past the levels there
+     * are; max_level stays the last level in memory (as MESA has it) and GL's
+     * GL_TEXTURE_MAX_LEVEL clamps the LOD in the sampler below. */
+    ts->base_level = (tex->base_level < tex->max_level_uploaded) ? (ULONG)tex->base_level
+                                                                 : (ULONG)tex->max_level_uploaded;
     ts->max_level = (ULONG)tex->max_level_uploaded;
     ts->image_width_lo = tex->width & 0x3f;
     ts->image_width_hi = tex->width >> 6;
@@ -1141,8 +1174,22 @@ void v3d_texture_emit_state(V3DDevice* device, V3DContext* context, V3DTexture* 
     if (tex->max_level_uploaded > 0 &&
         (tex->min_filter == V3D_TEXFILTER_NEAREST_MIPMAP || tex->min_filter == V3D_TEXFILTER_LINEAR_MIPMAP))
     {
-        ss->min_level_of_detail = V3D_FLOAT_TO_U4_8(0.f);
-        ss->max_level_of_detail = V3D_FLOAT_TO_U4_8((float)tex->max_level_uploaded);
+        /* GL_SGIS_texture_lod's clamps, relative to the base level as the
+         * TMU applies them (MESA's min/max_lod): the LOD stays within
+         * [MIN_LOD, MAX_LOD] and within the levels from the base level to
+         * GL_TEXTURE_MAX_LEVEL and the last one uploaded. */
+        int base = (tex->base_level < tex->max_level_uploaded) ? tex->base_level : tex->max_level_uploaded;
+        int top  = (tex->max_level_gl < tex->max_level_uploaded) ? tex->max_level_gl : tex->max_level_uploaded;
+        int lo = 0, hi = top - base;
+
+        if (hi < 0) hi = 0;
+        if (tex->min_lod > lo) lo = tex->min_lod;
+        if (tex->max_lod < hi) hi = tex->max_lod;
+        if (lo > 15) lo = 15;
+        if (hi < lo) hi = lo;
+        if (hi > 15) hi = 15;
+        ss->min_level_of_detail = V3D_FLOAT_TO_U4_8((float)lo);
+        ss->max_level_of_detail = V3D_FLOAT_TO_U4_8((float)hi);
     }
     else
     {

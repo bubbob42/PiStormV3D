@@ -86,7 +86,12 @@ enum {
     V3D_SRCFMT_RGB565,
     V3D_SRCFMT_LA8,
     V3D_SRCFMT_L8,          /* one byte per texel: L -> (L,L,L,1), GL_LUMINANCE */
-    V3D_SRCFMT_A8           /* one byte per texel: A -> (1,1,1,A), GL_ALPHA     */
+    V3D_SRCFMT_A8,          /* one byte per texel: A -> (1,1,1,A), GL_ALPHA     */
+    /* GL_EXT_bgra and the GL 1.2 packed 32-bit types (texture.c maps them):
+     * the bytes as they lie in memory on the big-endian 68k. */
+    V3D_SRCFMT_BGRA8,       /* B,G,R,A: GL_BGRA bytes, or GL_UNSIGNED_INT_8_8_8_8 */
+    V3D_SRCFMT_ABGR8,       /* A,B,G,R: GL_RGBA as GL_UNSIGNED_INT_8_8_8_8_REV */
+    V3D_SRCFMT_BGR8         /* B,G,R: GL_BGR bytes, alpha 255 */
 };
 
 /* Enough for a 4096x4096 base (13 levels: 4096 down to 1). V3D 4.2's own
@@ -184,6 +189,14 @@ typedef struct V3DTexture {
      * THIS, so the TMU is not told about levels above the highest one
      * uploaded -- otherwise a minified surface would sample garbage. */
     v3d_u8  max_level_uploaded;
+
+    /* GL_SGIS_texture_lod: GL_TEXTURE_BASE_LEVEL and MAX_LEVEL (255 standing
+     * for GL's 1000), and GL_TEXTURE_MIN_LOD and MAX_LOD in whole levels
+     * (-128 and 127 for GL's -1000 and 1000; glTexParameterf reaches
+     * glTexParameteri as an integer). Set where the texture object is made
+     * (texture.c), kept across a reallocation like the filters. */
+    v3d_u8      base_level, max_level_gl;
+    signed char min_lod, max_lod;
 
     struct {
         v3d_u32 offset;           /* byte offset of this level within texture_mem */

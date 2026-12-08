@@ -363,6 +363,27 @@ typedef unsigned int    GLenum;
 	 * accepts these two targets and refuses any other with
 	 * GL_INVALID_OPERATION (texture.c). */
 #define GL_COLOR_TABLE                   0x80D0
+	/* GL_EXT_bgra (GL 1.2's BGR and BGRA): pixel data with blue first, for
+	 * glTexImage2D, glTexSubImage2D and glReadPixels. */
+#define GL_BGR                           0x80E0
+#define GL_BGRA                          0x80E1
+#define GL_BGR_EXT                       0x80E0
+#define GL_BGRA_EXT                      0x80E1
+	/* GL 1.2's packed 32-bit texel types, taken by glTexImage2D and
+	 * glTexSubImage2D with GL_RGBA and GL_BGRA: one GLuint a texel, the
+	 * first component in its most significant byte (_REV: least). */
+#define GL_UNSIGNED_INT_8_8_8_8          0x8035
+#define GL_UNSIGNED_INT_8_8_8_8_REV      0x8367
+	/* GL_SGIS_texture_lod (GL 1.2): a texture's level range and LOD clamps,
+	 * set with glTexParameteri (glTexParameterf passes them as integers). */
+#define GL_TEXTURE_MIN_LOD               0x813A
+#define GL_TEXTURE_MAX_LOD               0x813B
+#define GL_TEXTURE_BASE_LEVEL            0x813C
+#define GL_TEXTURE_MAX_LEVEL             0x813D
+#define GL_TEXTURE_MIN_LOD_SGIS          0x813A
+#define GL_TEXTURE_MAX_LOD_SGIS          0x813B
+#define GL_TEXTURE_BASE_LEVEL_SGIS       0x813C
+#define GL_TEXTURE_MAX_LEVEL_SGIS        0x813D
 #define MGL_UBYTE_BGRA                   0x7018
 #define MGL_UBYTE_ARGB                   0x7019
 #define MGL_UNSIGNED_SHORT_5_6_5         0x701A
@@ -1001,7 +1022,10 @@ void        GLCallList(GLcontext context, GLuint list);
  * glIsEnabled/glGet answer it, but the lit shaders transform every normal
  * into eye space and renormalise it whatever the flag says, so normalisation
  * is always on. Sphere-map texgen does not renormalise, flag or not.
- * GL_RESCALE_NORMAL (GL 1.2) is not defined. */
+ * GL_RESCALE_NORMAL (GL_EXT_rescale_normal, GL 1.2) is accepted the same way:
+ * renormalising does what rescaling does for the unit normals it is meant for. */
+#define GL_RESCALE_NORMAL                0x803A
+#define GL_RESCALE_NORMAL_EXT            0x803A
 
 void        GLLightf(GLcontext context, GLenum light, GLenum pname, GLfloat param);
 void        GLLightfv(GLcontext context, GLenum light, GLenum pname, const GLfloat *params);

@@ -1198,6 +1198,7 @@ struct GLcontext_t
 	 */
 	GLboolean               Normalize_State;
 	GLboolean               LineSmooth_State;
+	GLboolean               RescaleNormal_State;   /* GL_RESCALE_NORMAL, the same: state only */
 
 	/*
 	 * The render target's memory order. FALSE (the default, the context being

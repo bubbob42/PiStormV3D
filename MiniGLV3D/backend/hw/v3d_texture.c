@@ -1013,14 +1013,23 @@ void v3d_texture_emit_state(V3DDevice* device, V3DContext* context, V3DTexture* 
     ts->texture_base_pointer_rshift_6 = ((ULONG)tiledData + tex->levels[0].offset) >> 6;
     ts->flip_texture_y_axis = FALSE;
 
-    /* Tell the TMU how many levels it may select. Both stay 0 for an unmipped
+    /* Tell the TMU which levels it may select. Both stay 0 for an unmipped
      * texture (num_levels 1), which is what the memset above already gave us.
      * The base level is GL_TEXTURE_BASE_LEVEL's, never past the levels there
-     * are; max_level stays the last level in memory (as MESA has it) and GL's
-     * GL_TEXTURE_MAX_LEVEL clamps the LOD in the sampler below. */
-    ts->base_level = (tex->base_level < tex->max_level_uploaded) ? (ULONG)tex->base_level
+     * are; the top one GL_TEXTURE_MAX_LEVEL's, never past the last level in
+     * memory nor below the base (MESA's last_level). The TMU decides between
+     * the min and mag filter on the LOD the sampler below clamps, and only
+     * then picks a level within these two -- GL 1.2's order, which a level
+     * cap folded into the LOD clamp would not keep. */
+    {
+        ULONG base = (tex->base_level < tex->max_level_uploaded) ? (ULONG)tex->base_level
                                                                  : (ULONG)tex->max_level_uploaded;
-    ts->max_level = (ULONG)tex->max_level_uploaded;
+        ULONG top  = (tex->max_level_gl < tex->max_level_uploaded) ? (ULONG)tex->max_level_gl
+                                                                   : (ULONG)tex->max_level_uploaded;
+
+        ts->base_level = base;
+        ts->max_level  = (top > base) ? top : base;
+    }
     ts->image_width_lo = tex->width & 0x3f;
     ts->image_width_hi = tex->width >> 6;
     ts->image_height = tex->height;
@@ -1142,20 +1151,24 @@ void v3d_texture_emit_state(V3DDevice* device, V3DContext* context, V3DTexture* 
     {
         /* GL_SGIS_texture_lod's clamps, relative to the base level as the
          * TMU applies them (MESA's min/max_lod): the LOD stays within
-         * [MIN_LOD, MAX_LOD] and within the levels from the base level to
-         * GL_TEXTURE_MAX_LEVEL and the last one uploaded. */
-        int base = (tex->base_level < tex->max_level_uploaded) ? tex->base_level : tex->max_level_uploaded;
-        int top  = (tex->max_level_gl < tex->max_level_uploaded) ? tex->max_level_gl : tex->max_level_uploaded;
-        int lo = 0, hi = top - base;
+         * [MIN_LOD, MAX_LOD]. Its top is also held to the levels there are
+         * (ts->base_level to ts->max_level), as before these clamps -- but
+         * never below 1/256 when that range is one level, for the reason the
+         * arm below gives: the hardware has to be able to tell minification
+         * from magnification. A MIN_LOD past the range lifts the top with it;
+         * the level picked is still held to ts->max_level. */
+        int   base = (int)ts->base_level;
+        int   top  = (int)ts->max_level;
+        float lo = 0.f;
+        float hi = (top > base) ? (float)(top - base) : 1.f / 256.f;
 
-        if (hi < 0) hi = 0;
-        if (tex->min_lod > lo) lo = tex->min_lod;
-        if (tex->max_lod < hi) hi = tex->max_lod;
-        if (lo > 15) lo = 15;
+        if ((float)tex->min_lod > lo) lo = (float)tex->min_lod;
+        if ((float)tex->max_lod < hi) hi = (float)tex->max_lod;
+        if (lo > 15.f) lo = 15.f;
         if (hi < lo) hi = lo;
-        if (hi > 15) hi = 15;
-        ss->min_level_of_detail = V3D_FLOAT_TO_U4_8((float)lo);
-        ss->max_level_of_detail = V3D_FLOAT_TO_U4_8((float)hi);
+        if (hi > 15.f) hi = 15.f;
+        ss->min_level_of_detail = V3D_FLOAT_TO_U4_8(lo);
+        ss->max_level_of_detail = V3D_FLOAT_TO_U4_8(hi);
     }
     else
     {

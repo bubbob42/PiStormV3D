@@ -190,6 +190,14 @@ typedef struct V3DTexture {
      * uploaded -- otherwise a minified surface would sample garbage. */
     v3d_u8  max_level_uploaded;
 
+    /* GL_SGIS_texture_lod: GL_TEXTURE_BASE_LEVEL and MAX_LEVEL (255 standing
+     * for GL's 1000), and GL_TEXTURE_MIN_LOD and MAX_LOD in whole levels
+     * (-128 and 127 for GL's -1000 and 1000; glTexParameterf reaches
+     * glTexParameteri as an integer). Set where the texture object is made
+     * (texture.c), kept across a reallocation like the filters. */
+    v3d_u8      base_level, max_level_gl;
+    signed char min_lod, max_lod;
+
     struct {
         v3d_u32 offset;           /* byte offset of this level within texture_mem */
         v3d_u32 stride;           /* padded_w * 4 */

@@ -1109,9 +1109,11 @@ static void tex_SetAnisotropy(GLcontext context, GLint aniso)
  * 2D target's below, on the cube map bound at the active unit -- the
  * TexUnit[].CubeBinding name, never the 2D binding (tex_BoundCube) -- the
  * maximum anisotropy and GL_CLAMP_TO_BORDER among them (GL_TEXTURE_BORDER_COLOR
- * through GLTexParameterfv/iv, as for 2D). GL_TEXTURE_WRAP_R is
- * GL 1.2's and checked as the other two wraps are, but a cube map's r is a
- * direction's third component and nothing reads it. No cube map bound (name
+ * through GLTexParameterfv/iv, as for 2D). GL_TEXTURE_WRAP_R is GL 1.2's,
+ * checked and kept as the other two wraps are (V3DTexture.wrap_r, into the
+ * sampler as MESA does, its GL_CLAMP spelling in wrap_clamp_gl's bit 2 for
+ * glGetTexParameter; a cube map's r is a direction's third component, so the
+ * TMU's face pick is what reads it). No cube map bound (name
  * 0, the default cube map, which this driver does not have): nothing to set.
  */
 static V3DTexture *tex_BoundCube(GLcontext context)
@@ -1154,7 +1156,11 @@ static void tex_CubeParameteri(GLcontext context, GLenum pname, GLint param)
 			}
 			break;
 		case GL_TEXTURE_WRAP_R:
-			(void)tex_WrapMode(context, (GLenum)param, &mode);
+			if (tex_WrapMode(context, (GLenum)param, &mode) && tex)
+			{
+				tex->wrap_r = mode;
+				tex_NoteClamp(tex, (GLenum)param, 4);
+			}
 			break;
 		case GL_TEXTURE_BASE_LEVEL:
 		case GL_TEXTURE_MAX_LEVEL:
@@ -1420,6 +1426,9 @@ static int tex_QueryWhole(const V3DTexture *tex, GLenum pname, GLint *v)
 			return 1;
 		case GL_TEXTURE_WRAP_S: *v = tex_V3DWrap2GL(tex->wrap_s, tex->wrap_clamp_gl & 1); return 1;
 		case GL_TEXTURE_WRAP_T: *v = tex_V3DWrap2GL(tex->wrap_t, tex->wrap_clamp_gl & 2); return 1;
+		/* A cube map's (its setter's alone); a 2D texture's reads GL_REPEAT,
+		 * GL's default, as V3DTexture.wrap_r stays 0 there. */
+		case GL_TEXTURE_WRAP_R: *v = tex_V3DWrap2GL(tex->wrap_r, tex->wrap_clamp_gl & 4); return 1;
 		case GL_TEXTURE_MAX_ANISOTROPY_EXT:
 			*v = (tex->max_aniso > 1) ? (GLint)tex->max_aniso : 1;
 			return 1;
@@ -2453,7 +2462,7 @@ void GLTexImage2DNoMIP(GLcontext context, GLenum gltarget, GLint level, GLint in
 	GLboolean was_new;
 	/* GL-level sampler state, carried across v3d_texture_alloc (see below). */
 	v3d_u8 save_min, save_mag, save_mipnear, save_wraps, save_wrapt, save_env;
-	v3d_u8 save_base, save_maxlevel;
+	v3d_u8 save_base, save_maxlevel, save_wrapr;
 	signed char save_minlod, save_maxlod;
 	v3d_u8 save_border[4], save_aniso, save_clampgl;
 	int face = tex_CubeFace(gltarget);
@@ -2494,6 +2503,16 @@ void GLTexImage2DNoMIP(GLcontext context, GLenum gltarget, GLint level, GLint in
 		return;
 	}
 	if (face >= 0 && current == 0)
+	{
+		GLFlagError(context, 1, GL_INVALID_OPERATION);
+		return;
+	}
+	/* The object must be of the target's kind: a face only into a cube map,
+	 * GL_TEXTURE_2D only into a 2D texture. They can disagree: an allocation
+	 * that fails frees the object and leaves its name bound, and a bind on
+	 * the other target then makes one of that kind under the name. */
+	if (context->textureObjects[current] != NULL &&
+	    (context->textureObjects[current]->cube ? (face < 0) : (face >= 0)))
 	{
 		GLFlagError(context, 1, GL_INVALID_OPERATION);
 		return;
@@ -2653,6 +2672,7 @@ void GLTexImage2DNoMIP(GLcontext context, GLenum gltarget, GLint level, GLint in
 		save_mipnear = tex->mip_filter_nearest;
 		save_wraps   = tex->wrap_s;
 		save_wrapt   = tex->wrap_t;
+		save_wrapr   = tex->wrap_r;
 		save_env     = tex->texenv_mode;
 		save_base    = tex->base_level;
 		save_maxlevel = tex->max_level_gl;
@@ -2704,6 +2724,7 @@ void GLTexImage2DNoMIP(GLcontext context, GLenum gltarget, GLint level, GLint in
 		tex->mip_filter_nearest = save_mipnear;
 		tex->wrap_s             = save_wraps;
 		tex->wrap_t             = save_wrapt;
+		tex->wrap_r             = save_wrapr;
 		tex->texenv_mode        = save_env;
 		tex->base_level         = save_base;
 		tex->max_level_gl       = save_maxlevel;
@@ -2869,8 +2890,11 @@ void GLTexSubImage2DNoMIP(GLcontext context, GLenum target, GLint level, GLint x
 	}
 
 	tex = context->textureObjects[current];
-	/* No cube map bound (name 0) has no faces to update. */
+	/* No cube map bound (name 0) has no faces to update; and the object must
+	 * be of the target's kind (see GLTexImage2DNoMIP). */
 	if (face >= 0 && current == 0)
+		tex = NULL;
+	if (tex != NULL && (tex->cube ? (face < 0) : (face >= 0)))
 		tex = NULL;
 	GLFlagError(context, tex == NULL, GL_INVALID_OPERATION);
 	/* GLFlagError records the error but does not return (gl.h) -- without

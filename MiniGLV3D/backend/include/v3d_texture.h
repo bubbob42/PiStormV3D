@@ -275,8 +275,9 @@ typedef struct V3DTexture {
      * after v3d_texture_alloc, like no_alpha. Appended last. */
     v3d_u8  alpha_only;
 
-    /* wrap_clamp_gl: bit 0 for s, bit 1 for t, set when the wrap was given
-     * as GL_CLAMP rather than GL_CLAMP_TO_EDGE. Both are V3D_TEXWRAP_CLAMP;
+    /* wrap_clamp_gl: bit 0 for s, bit 1 for t (bit 2 for a cube map's r,
+     * wrap_r below), set when the wrap was given as GL_CLAMP rather than
+     * GL_CLAMP_TO_EDGE. Both are V3D_TEXWRAP_CLAMP;
      * the bit only tells glGetTexParameter which name to answer.
      *
      * border_key: border_r..border_a packed (V3D_TEX_BORDER_KEY), refreshed
@@ -309,6 +310,12 @@ typedef struct V3DTexture {
     v3d_u8  cube;
     v3d_u8  cube_faces;
     v3d_u32 cube_stride;
+    /* GL_TEXTURE_WRAP_R (V3D_TEXWRAP_*), a cube map's (glTexParameteri on
+     * GL_TEXTURE_CUBE_MAP): into the sampler's wrap_r as MESA puts it, for a
+     * cube map only; REPEAT, 0, is GL's default and the field a 2D texture's
+     * sampler keeps. Carried across a reallocation like the other wraps.
+     * Appended last. */
+    v3d_u8  wrap_r;
 } V3DTexture;
 
 #define V3D_TEX_BORDER_KEY(t) (((v3d_u32)(t)->border_r << 24) | ((v3d_u32)(t)->border_g << 16) | \
@@ -444,8 +451,8 @@ void v3d_texture_upload_rgba8_subimage(V3DDevice* device, V3DTexture* tex, v3d_u
 
 /*
  * A cube map's face (0-5, GL's order) as the two above: level `level` whole,
- * or the box. Face 0 of a 2D texture is the texture itself, so these with
- * face 0 do what the two above do.
+ * or the box. Only into a cube map (V3DTexture.cube): a texture that is not
+ * one is left alone.
  */
 void v3d_texture_upload_rgba8_face(V3DDevice* device, V3DTexture* tex, v3d_u8 face, v3d_u8 level,
                                    const void* src, v3d_u32 srcStride);

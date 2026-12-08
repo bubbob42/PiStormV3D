@@ -7,3 +7,6 @@ p3d31.c needs the minigl 31.0 SDK (buffer and framebuffer objects), linked with 
   m68k-amigaos-gcc -std=gnu99 -noixemul -m68020 -m68881 -O2 -Wall -Wno-pointer-sign -Wno-unused-function \
     -I<31.0 SDK>/minigl-shared-library/include -I<P96 include> p3d31.c -L<31.0 SDK>/lib -lminigl_dispatch -lm -lamiga -o P3D31
 dlstate.c and bordertest.c build like bgratest.c.
+bordertest.c builds like bgratest.c (BorderTest). Built against this repo's 31.x minigl-shared-library/include and
+its import library instead (like p3d31.c), it also has CASE=colour: a border colour of its own through
+glTexParameterfv/iv and the glGetTexParameter* queries, dispatch slots 233-236 (BorderTest31).

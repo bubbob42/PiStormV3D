@@ -74,7 +74,7 @@
 #define GL_BGRA                             0x80E1
 #endif
 
-const char ver[] = "$VER: BorderTest 1.1 (8.12.2026)";
+const char ver[] = "$VER: BorderTest 1.2 (8.12.2026)";
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *P96Base;
@@ -811,6 +811,121 @@ static void GLBenchCases(void)
     Reset();
 }
 
+
+/* ---- colour (31.x dispatch SDK only) ------------------------------------ */
+
+#ifdef glGetTexParameterfv
+/* A border colour of its own through glTexParameterfv/iv, which a library
+ * program reaches only with the 31.x header's slots 233-236 (whose header
+ * defines glGetTexParameterfv, hence the #ifdef): Mesa's piglit
+ * colour (0.1, 0.9, 0.5, 0.8), converted like a texel of each base format,
+ * then GL_MODULATE with white and blended over the ground. */
+static void ColourFormat(int f)
+{
+    static const GLfloat col[4] = { 0.1f, 0.9f, 0.5f, 0.8f };
+    GLuint t;
+    float rgb[3], c[4], back[4];
+    char what[96];
+    int k;
+
+    Reset();
+    t = NewTex(GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_BORDER);
+    if (!Upload(f, 8, 8, rgb))
+    {
+        sprintf(what, "%s: upload", fmtname[f]);
+        WantInt(what, 0, 1);
+        glDeleteTextures(1, &t);
+        return;
+    }
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, col);
+    sprintf(what, "%s: glTexParameterfv border colour", fmtname[f]);
+    WantInt(what, (LONG) glGetError(), GL_NO_ERROR);
+    for (k = 0; k < 4; k++)
+        back[k] = -1.0f;
+    glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, back);
+    sprintf(what, "%s: glGetTexParameterfv border x 1000", fmtname[f]);
+    WantTrue(what, (BOOL) (back[0] > 0.095f && back[0] < 0.105f && back[1] > 0.895f && back[1] < 0.905f &&
+                           back[2] > 0.495f && back[2] < 0.505f && back[3] > 0.795f && back[3] < 0.805f),
+             (LONG) (back[0] * 1000.0f), (LONG) (back[3] * 1000.0f));
+
+    /* the converted colour (GL 1.3 table 3.15: L = R, I = R, A only alpha;
+     * this driver's alpha texels are white) */
+    c[0] = col[0]; c[1] = col[1]; c[2] = col[2]; c[3] = col[3];
+    if (f == FL8 || f == FLA88 || f == FI8)
+        c[1] = c[2] = c[0];
+    if (f == FA8)
+        c[0] = c[1] = c[2] = 1.0f;
+    if (f == FI8)
+        c[3] = c[0];
+    if (border_opaque[f])               /* no alpha of its own: 1 */
+        c[3] = 1.0f;
+
+    glEnable(GL_TEXTURE_2D);
+    Begin();
+    TQuad(0.0f, 0.0f, 96.0f, 32.0f, -1.0f, 0.25f, 2.0f, 0.75f);
+    Show();
+    sprintf(what, "%s: own border, colour", fmtname[f]);
+    Want(what, 88, 16, c[0], c[1], c[2]);
+
+    Begin();
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(ground[0], ground[1], ground[2], 1.0f);
+    Quad(0.0f, 0.0f, 96.0f, 32.0f);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    TQuad(0.0f, 0.0f, 96.0f, 32.0f, -1.0f, 0.25f, 2.0f, 0.75f);
+    glDisable(GL_BLEND);
+    Show();
+    sprintf(what, "%s: own border, alpha %d%% over the ground", fmtname[f], (int) (c[3] * 100.0f + 0.5f));
+    Want(what, 88, 16, c[0] * c[3] + ground[0] * (1.0f - c[3]), c[1] * c[3] + ground[1] * (1.0f - c[3]),
+         c[2] * c[3] + ground[2] * (1.0f - c[3]));
+    glDeleteTextures(1, &t);
+    Reset();
+}
+
+static void ColourCases(void)
+{
+    static const GLint red[4] = { 0x7FFFFFFF, 0, 0, 0x7FFFFFFF };
+    static const int fmts[6] = { F8888, F565, FL8, FLA88, FI8, FA8 };
+    GLuint t;
+    GLint v[4];
+    float rgb[3];
+    int i;
+
+    for (i = 0; i < 6; i++)
+        ColourFormat(fmts[i]);
+
+    /* glTexParameteriv: GL's integer colour, 2^31-1 = 1.0 */
+    Reset();
+    t = NewTex(GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_BORDER);
+    Upload(F8888, 8, 8, rgb);
+    glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, red);
+    WantInt("glTexParameteriv border colour", (LONG) glGetError(), GL_NO_ERROR);
+    glEnable(GL_TEXTURE_2D);
+    Begin();
+    TQuad(0.0f, 0.0f, 96.0f, 32.0f, -1.0f, 0.25f, 2.0f, 0.75f);
+    Show();
+    Want("glTexParameteriv: the border red", 88, 16, 1.0f, 0.0f, 0.0f);
+
+    /* the queries through the dispatch */
+    v[0] = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, v);
+    WantInt("glGetTexParameteriv GL_TEXTURE_WRAP_S", (LONG) v[0], GL_CLAMP_TO_BORDER);
+    v[0] = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, v);
+    WantInt("glGetTexParameteriv GL_TEXTURE_MAG_FILTER", (LONG) v[0], GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    v[0] = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, v);
+    WantInt("glGetTexParameteriv anisotropy", (LONG) v[0], 8);
+    WantInt("colour: no GL error", (LONG) glGetError(), GL_NO_ERROR);
+    glDeleteTextures(1, &t);
+    Reset();
+}
+#endif
+
 static void Run(void)
 {
     if (Selected("ext"))
@@ -823,6 +938,10 @@ static void Run(void)
         AnisoCases();
     if (Selected("glbench"))
         GLBenchCases();
+#ifdef glGetTexParameterfv
+    if (Selected("colour"))
+        ColourCases();
+#endif
 }
 
 int main(void)
